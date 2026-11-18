@@ -134,6 +134,7 @@ class PatchedC2CMessage(botpy.message.C2CMessage):
             self.bot = data.get("bot", None)
             self.user_openid = data.get("user_openid", None)
             self.union_openid = data.get("union_openid", None)
+            self.avatar = data.get("avatar", None)
 
         def __repr__(self) -> str:
             return str(self.__dict__)
@@ -155,6 +156,7 @@ class PatchedGroupMessage(botpy.message.GroupMessage):
         def __init__(self, data: dict[str, Any]) -> None:
             self.id = data.get("id", None)
             self.username = data.get("username", None)
+            self.member_nickname = data.get("member_nickname")
             self.bot = data.get("bot", None)
             self.avatar = data.get("avatar", None)
             self.member_openid = data.get("member_openid", None)
@@ -1058,7 +1060,9 @@ class QQOfficialPlatformAdapter(Platform):
             if isinstance(message, botpy.message.GroupMessage):
                 abm.sender = MessageMember(
                     message.author.member_openid,
-                    getattr(message.author, "username", "") or "",
+                    getattr(message.author, "member_nickname", "")
+                    or getattr(message.author, "username", "")
+                    or "",
                 )
                 raw_data = getattr(message, "raw_data", {})
                 group_name = getattr(message, "group_name", None)
