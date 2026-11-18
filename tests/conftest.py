@@ -5,6 +5,7 @@ AstrBot 测试配置
 """
 
 import asyncio
+import copy
 import json
 import os
 import shutil
@@ -281,9 +282,17 @@ def astrbot_config(temp_config_file: Path):
     """创建 AstrBotConfig 实例。"""
     from astrbot.core.config.astrbot_config import AstrBotConfig
 
-    config = AstrBotConfig()
-    config._config_path = str(temp_config_file)  # noqa: SLF001
-    return config
+    return AstrBotConfig(str(temp_config_file))
+
+
+@pytest.fixture(scope="module")
+def dashboard_test_config(tmp_path_factory):
+    """Create a separate persisted configuration for each dashboard test module."""
+    from astrbot.core.config.astrbot_config import AstrBotConfig
+    from astrbot.core.config.default import DEFAULT_CONFIG
+
+    path = tmp_path_factory.mktemp("dashboard-config") / "cmd_config.json"
+    return AstrBotConfig(str(path), default_config=copy.deepcopy(DEFAULT_CONFIG))
 
 
 @pytest.fixture
