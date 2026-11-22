@@ -9,6 +9,7 @@ from starlette.background import BackgroundTask
 from astrbot.dashboard.responses import ApiError, ok
 from astrbot.dashboard.schemas import (
     SnsMessageSendRequest,
+    SnsReadAllRequest,
     SnsSessionPatchRequest,
     SnsSessionRequest,
 )
@@ -79,6 +80,21 @@ async def mark_session_read(
         return ok(await service.mark_read(payload.umo))
     except SnsServiceError as exc:
         _raise(exc)
+
+
+@router.post("/sessions/read")
+async def mark_sessions_read(
+    payload: SnsReadAllRequest,
+    _username: str = Depends(require_dashboard_user),
+    service: SnsService = Depends(get_service),
+):
+    return ok(
+        await service.mark_all_read(
+            message_type=payload.message_type,
+            platform_id=payload.platform_id or None,
+            query=payload.q.strip() if payload.q else None,
+        )
+    )
 
 
 @router.delete("/session")

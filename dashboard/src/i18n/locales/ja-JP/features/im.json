@@ -8,7 +8,13 @@
     "filteredEmpty": "条件に一致するセッションはありません",
     "loadFailed": "セッション一覧を読み込めませんでした",
     "pinned": "ピン留め済み",
-    "keepForever": "無期限保存"
+    "keepForever": "無期限保存",
+    "readAll": "すべて既読にする",
+    "readFiltered": "絞り込み結果を既読にする",
+    "readAllConfirm": "すべての会話の未読メッセージを既読にしますか？",
+    "readFilteredConfirm": "絞り込み結果の会話の未読メッセージを既読にしますか？",
+    "readDone": "{count} 件の会話を既読にしました",
+    "readNone": "未読メッセージはありません"
   },
   "types": {
     "all": "すべて",

@@ -258,6 +258,17 @@ class SnsSessionRequest(BaseModel):
     umo: str = Field(min_length=1, max_length=512)
 
 
+class SnsReadAllRequest(BaseModel):
+    # A misspelled filter would otherwise widen the request to every session.
+    model_config = ConfigDict(extra="forbid")
+
+    message_type: Literal["GroupMessage", "FriendMessage", "OtherMessage"] | None = (
+        Field(default=None, alias="type")
+    )
+    platform_id: str | None = Field(default=None, max_length=255)
+    q: str | None = Field(default=None, max_length=255)
+
+
 class SnsSessionPatchRequest(SnsSessionRequest):
     pinned: bool | None = None
     keep_forever: bool | None = None

@@ -8,7 +8,13 @@
     "filteredEmpty": "No sessions match the filters",
     "loadFailed": "Failed to load sessions",
     "pinned": "Pinned",
-    "keepForever": "Kept permanently"
+    "keepForever": "Kept permanently",
+    "readAll": "Mark all as read",
+    "readFiltered": "Mark filtered as read",
+    "readAllConfirm": "Mark unread messages in all sessions as read?",
+    "readFilteredConfirm": "Mark unread messages in the filtered sessions as read?",
+    "readDone": "Marked {count} sessions as read",
+    "readNone": "No unread messages"
   },
   "types": {
     "all": "All",

@@ -299,6 +299,24 @@ class SnsService:
     async def mark_read(self, umo: str) -> dict[str, Any]:
         return await self._update_session(umo, unread_count=0)
 
+    async def mark_all_read(
+        self, *, message_type: str | None, platform_id: str | None, query: str | None
+    ) -> dict[str, Any]:
+        """Mark every session matching the list filters as read."""
+        rows = await self.db.mark_im_sessions_read(
+            message_type=message_type, platform_id=platform_id, query=query
+        )
+        # Ids only: a full session event would add unloaded sessions to client lists.
+        payload = {
+            "sessions": [
+                {"umo": umo, "last_message_id": last_message_id}
+                for umo, last_message_id in rows
+            ]
+        }
+        if rows:
+            self._enqueue("sessions.read", payload)
+        return payload
+
     async def delete_session(self, umo: str) -> None:
         # Queued records of this session would recreate it after the delete.
         if (writer := self._writer()) is not None:

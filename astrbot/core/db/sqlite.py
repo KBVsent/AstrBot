@@ -3118,6 +3118,35 @@ class SQLiteDatabase(BaseDatabase):
                     )
         return len(deleted_umos)
 
+    @staticmethod
+    def _im_session_filters(
+        message_type: str | None, platform_id: str | None, query: str | None
+    ) -> list[T.Any]:
+        """Session list conditions; they read UmoAlias, so the query must join it."""
+        conditions: list[T.Any] = []
+        if message_type:
+            conditions.append(col(ImSession.message_type) == message_type)
+        if platform_id:
+            conditions.append(col(ImSession.platform_id) == platform_id)
+        if query:
+            umo_rest = func.substr(
+                col(ImSession.umo), func.instr(col(ImSession.umo), ":") + 1
+            )
+            session_id = func.substr(umo_rest, func.instr(umo_rest, ":") + 1)
+            # Same precedence as get_umo_display_name, with the session id as fallback.
+            display_name = func.coalesce(
+                func.nullif(func.trim(col(UmoAlias.user_alias)), ""),
+                func.nullif(func.trim(col(UmoAlias.auto_name)), ""),
+                session_id,
+            )
+            conditions.append(
+                or_(
+                    display_name.contains(query, autoescape=True),
+                    session_id.contains(query, autoescape=True),
+                )
+            )
+        return conditions
+
     async def list_im_sessions(
         self,
         *,
@@ -3136,30 +3165,11 @@ class SQLiteDatabase(BaseDatabase):
             after: Sort key (pinned, last_time, umo) of the previous page's last row.
             limit: Maximum number of rows.
         """
-        statement = select(ImSession, UmoAlias).outerjoin(
-            UmoAlias, col(UmoAlias.umo) == col(ImSession.umo)
+        statement = (
+            select(ImSession, UmoAlias)
+            .outerjoin(UmoAlias, col(UmoAlias.umo) == col(ImSession.umo))
+            .where(*self._im_session_filters(message_type, platform_id, query))
         )
-        if message_type:
-            statement = statement.where(col(ImSession.message_type) == message_type)
-        if platform_id:
-            statement = statement.where(col(ImSession.platform_id) == platform_id)
-        if query:
-            umo_rest = func.substr(
-                col(ImSession.umo), func.instr(col(ImSession.umo), ":") + 1
-            )
-            session_id = func.substr(umo_rest, func.instr(umo_rest, ":") + 1)
-            # Same precedence as get_umo_display_name, with the session id as fallback.
-            display_name = func.coalesce(
-                func.nullif(func.trim(col(UmoAlias.user_alias)), ""),
-                func.nullif(func.trim(col(UmoAlias.auto_name)), ""),
-                session_id,
-            )
-            statement = statement.where(
-                or_(
-                    display_name.contains(query, autoescape=True),
-                    session_id.contains(query, autoescape=True),
-                )
-            )
         if after is not None:
             pinned, last_time, umo = after
             later_in_group = and_(
@@ -3195,6 +3205,31 @@ class SQLiteDatabase(BaseDatabase):
                 select(func.count()).where(col(ImSession.unread_count) > 0)
             )
             return int(result.scalar_one())
+
+    async def mark_im_sessions_read(
+        self,
+        *,
+        message_type: str | None = None,
+        platform_id: str | None = None,
+        query: str | None = None,
+    ) -> list[tuple[str, int | None]]:
+        """Clear unread counts of the sessions matching the list filters."""
+        matching = (
+            select(col(ImSession.umo))
+            .outerjoin(UmoAlias, col(UmoAlias.umo) == col(ImSession.umo))
+            .where(*self._im_session_filters(message_type, platform_id, query))
+        )
+        async with self.get_db() as session:
+            session: AsyncSession
+            async with session.begin():
+                result = await session.execute(
+                    update(ImSession)
+                    .where(col(ImSession.unread_count) > 0)
+                    .where(col(ImSession.umo).in_(matching))
+                    .values(unread_count=0, updated_at=datetime.now(timezone.utc))
+                    .returning(col(ImSession.umo), col(ImSession.last_message_id))
+                )
+                return [(row[0], row[1]) for row in result.all()]
 
     async def get_im_session(self, umo: str) -> ImSession | None:
         """Get one SNS session."""

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { Archive, EllipsisVertical, Pin, Search } from "@lucide/vue";
+import { Archive, CheckCheck, EllipsisVertical, Pin, Search } from "@lucide/vue";
 import { useI18n, useModuleI18n } from "@/i18n/composables";
 import { copyToClipboard } from "@/utils/clipboard";
 import { askForConfirmation, useConfirmDialog } from "@/utils/confirmDialog";
@@ -95,6 +95,25 @@ async function runAction(action: () => Promise<unknown>) {
   }
 }
 
+const markingAllRead = ref(false);
+
+const readAllLabel = computed(() => (hasFilters.value ? tm("list.readFiltered") : tm("list.readAll")));
+
+async function markAllRead() {
+  // The search debounce can change the filters while the dialog is open.
+  const filters = { ...store.filters };
+  const filtered = Boolean(filters.type || filters.platformId || filters.q.trim());
+  const message = filtered ? tm("list.readFilteredConfirm") : tm("list.readAllConfirm");
+  if (!(await askForConfirmation(message, confirmDialog))) return;
+  markingAllRead.value = true;
+  await runAction(async () => {
+    const count = await store.markAllRead(filters);
+    if (count) toast.success(tm("list.readDone", { count }));
+    else toast.info(tm("list.readNone"));
+  });
+  markingAllRead.value = false;
+}
+
 async function copyUmo(session: ImSession) {
   if (await copyToClipboard(session.umo)) toast.success(tm("session.copied"));
   else toast.error(tm("session.copyFailed"));
@@ -116,20 +135,35 @@ async function removeSession(session: ImSession) {
 <template>
   <aside class="im-card im-list">
     <div class="im-list__filters">
-      <v-text-field
-        v-model="query"
-        :placeholder="tm('list.search')"
-        :aria-label="tm('list.search')"
-        density="compact"
-        variant="solo-filled"
-        flat
-        clearable
-        hide-details
-      >
-        <template #prepend-inner>
-          <Search :size="16" aria-hidden="true" />
-        </template>
-      </v-text-field>
+      <div class="im-list__search">
+        <v-text-field
+          v-model="query"
+          :placeholder="tm('list.search')"
+          :aria-label="tm('list.search')"
+          density="compact"
+          variant="solo-filled"
+          flat
+          clearable
+          hide-details
+        >
+          <template #prepend-inner>
+            <Search :size="16" aria-hidden="true" />
+          </template>
+        </v-text-field>
+        <v-btn
+          class="im-list__read-all"
+          icon
+          size="small"
+          variant="text"
+          :title="readAllLabel"
+          :aria-label="readAllLabel"
+          :disabled="!store.unreadSessions"
+          :loading="markingAllRead"
+          @click="markAllRead"
+        >
+          <CheckCheck :size="18" aria-hidden="true" />
+        </v-btn>
+      </div>
       <div class="im-list__types">
         <button
           v-for="option in typeOptions"
@@ -268,6 +302,17 @@ async function removeSession(session: ImSession) {
   flex-direction: column;
   gap: 8px;
   padding: 12px 12px 8px;
+}
+
+.im-list__search {
+  align-items: center;
+  display: flex;
+  gap: 4px;
+}
+
+.im-list__read-all {
+  color: var(--im-muted);
+  flex: 0 0 auto;
 }
 
 .im-list__filters :deep(.v-field) {

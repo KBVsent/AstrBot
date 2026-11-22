@@ -1123,6 +1123,21 @@ class BaseDatabase(abc.ABC):
         ...
 
     @abc.abstractmethod
+    async def mark_im_sessions_read(
+        self,
+        *,
+        message_type: str | None = None,
+        platform_id: str | None = None,
+        query: str | None = None,
+    ) -> list[tuple[str, int | None]]:
+        """Clear unread counts of the sessions matching the list_im_sessions filters.
+
+        Returns:
+            (umo, last_message_id) of each session that had unread messages.
+        """
+        ...
+
+    @abc.abstractmethod
     async def get_im_session(self, umo: str) -> ImSession | None:
         """Get one SNS session."""
         ...

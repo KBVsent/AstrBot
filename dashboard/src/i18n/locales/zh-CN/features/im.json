@@ -8,7 +8,13 @@
     "filteredEmpty": "没有符合条件的会话",
     "loadFailed": "会话列表加载失败",
     "pinned": "已置顶",
-    "keepForever": "长期保留"
+    "keepForever": "长期保留",
+    "readAll": "全部标为已读",
+    "readFiltered": "筛选结果标为已读",
+    "readAllConfirm": "将所有会话的未读消息标为已读？",
+    "readFilteredConfirm": "将当前筛选结果中会话的未读消息标为已读？",
+    "readDone": "已将 {count} 个会话标为已读",
+    "readNone": "没有未读消息"
   },
   "types": {
     "all": "全部",

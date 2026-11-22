@@ -62,6 +62,11 @@ export interface ImMessagePage {
   purged_until: string | null;
 }
 
+export interface ImReadSession {
+  umo: string;
+  last_message_id: number | null;
+}
+
 export interface ImSessionQuery {
   type?: string;
   platform_id?: string;
@@ -112,6 +117,9 @@ export const snsApi = {
   },
   markRead(umo: string) {
     return unwrap<ImSession>(apiV1Client.post('/sns/session/read', { umo }));
+  },
+  markAllRead(filters: Pick<ImSessionQuery, 'type' | 'platform_id' | 'q'>) {
+    return unwrap<{ sessions: ImReadSession[] }>(apiV1Client.post('/sns/sessions/read', compact(filters)));
   },
   deleteSession(umo: string) {
     return unwrap<{ umo: string }>(apiV1Client.delete('/sns/session', { params: { umo } }));

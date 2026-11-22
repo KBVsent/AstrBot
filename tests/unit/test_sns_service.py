@@ -147,6 +147,47 @@ async def test_session_list_names_order_and_message_pages(temp_db):
 
 
 @pytest.mark.asyncio
+async def test_mark_all_read_clears_only_filtered_sessions(temp_db):
+    at = datetime(2026, 11, 17, 10, 0)
+    umos = ["p1:GroupMessage:g1", "p1:FriendMessage:u1", "p2:FriendMessage:u2"]
+    await temp_db.insert_im_messages([_write(umo, [], at=at) for umo in umos])
+    await temp_db.upsert_umo_auto_name(umos[1], "u1", "Alice")
+    service = _service(temp_db, [])
+    queue = service.broadcaster.subscribe()
+
+    async def unread():
+        rows = await temp_db.list_im_sessions()
+        return {s.umo: s.unread_count for s, _ in rows}
+
+    result = await service.mark_all_read(
+        message_type="FriendMessage", platform_id="p1", query="ali"
+    )
+    assert result == {"sessions": [{"umo": umos[1], "last_message_id": 2}]}
+    assert await unread() == {umos[0]: 1, umos[1]: 0, umos[2]: 1}
+    await _settle(service)
+    assert queue.get_nowait() == ("sessions.read", result)
+    await service.mark_all_read(message_type=None, platform_id=None, query=None)
+    assert set((await unread()).values()) == {0}
+
+
+@pytest.mark.asyncio
+async def test_mark_all_read_rejects_unknown_filter_fields(temp_db):
+    app = FastAPI()
+    app.state.jwt_secret = "secret"
+    app.state.services = SimpleNamespace(sns=_service(temp_db, []))
+    app.include_router(sns_api.router, prefix="/api/v1")
+    token = jwt.encode({"username": "admin"}, "secret", algorithm="HS256")
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        response = await client.post(
+            "/api/v1/sns/sessions/read",
+            json={"message_type": "FriendMessage"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
 async def test_send_records_one_message_and_reports_status(temp_db):
     sent: list = []
     writer = SnsMessageWriter(temp_db, {})
@@ -428,7 +469,7 @@ async def test_every_sns_route_requires_dashboard_login(temp_db):
         return JSONResponse(error(exc.message), status_code=exc.status_code)
 
     routes = [route for route in sns_api.router.routes if isinstance(route, APIRoute)]
-    assert len(routes) == 8
+    assert len(routes) == 9
     token = jwt.encode({"username": "admin"}, "secret", algorithm="HS256")
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:

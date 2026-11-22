@@ -100,7 +100,14 @@ function connect() {
     store.resync();
   };
 
-  for (const type of ["message.created", "message.updated", "session.updated", "session.deleted", "resync"]) {
+  for (const type of [
+    "message.created",
+    "message.updated",
+    "session.updated",
+    "sessions.read",
+    "session.deleted",
+    "resync",
+  ]) {
     eventSource.addEventListener(type, (event) => {
       if (source !== eventSource) return;
       let data: Record<string, any>;

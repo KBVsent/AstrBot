@@ -7,6 +7,7 @@ import {
   type ImMessageStatus,
   type ImMessageType,
   type ImPlatform,
+  type ImReadSession,
   type ImSession,
 } from './api';
 
@@ -308,6 +309,9 @@ export const useImStore = defineStore('im', {
           break;
         case 'session.updated':
           this.applySession(data.session as ImSession, 'updated');
+          break;
+        case 'sessions.read':
+          this.applyReadAll(data.sessions as ImReadSession[]);
           break;
         case 'session.deleted':
           this.removeSession(String(data.umo));
@@ -611,6 +615,37 @@ export const useImStore = defineStore('im', {
           }
         }
       }, 300);
+    },
+
+    /** Mark every session matching the given filters as read; returns how many changed. */
+    async markAllRead(filters: SessionFilters): Promise<number> {
+      const { sessions } = await snsApi.markAllRead({
+        type: filters.type,
+        platform_id: filters.platformId,
+        q: filters.q.trim(),
+      });
+      if (this.active) this.applyReadAll(sessions);
+      return sessions.length;
+    },
+
+    /** Apply a bulk read; also runs for the SSE echo of the same change, which is a no-op then. */
+    applyReadAll(read: ImReadSession[]) {
+      if (!read.length) return;
+      for (const { umo, last_message_id } of read) {
+        const known = this.sessions.get(umo);
+        // A message that arrived after the read keeps its unread state.
+        if (known && (known.last_message_id ?? 0) > (last_message_id ?? 0)) continue;
+        if (unreadKnown.get(umo)) this.unreadSessions = Math.max(0, this.unreadSessions - 1);
+        unreadKnown.set(umo, false);
+        if (known) this.sessions.set(umo, { ...known, unread_count: 0 });
+        const current = this.currentSession;
+        if (current?.umo === umo && (current.last_message_id ?? 0) <= (last_message_id ?? 0)) {
+          this.currentSession = { ...current, unread_count: 0 };
+        }
+      }
+      // A page still loading predates the read, and unlisted sessions are not counted locally.
+      if (this.listLoading) void this.loadSessions();
+      else this.scheduleUnreadRefresh();
     },
 
     async togglePinned(session: ImSession) {
