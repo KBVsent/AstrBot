@@ -24,6 +24,10 @@ from astrbot.core.sns_recorder import get_sns_writer
 from .platform import AstrMessageEvent
 from .utils.active_event_registry import active_event_registry
 
+_MISSING_SCHEDULER_TRACE_ERROR = (
+    "Message discarded: no pipeline scheduler for the selected profile."
+)
+
 UNIQUE_SESSION_ID_BUILDERS: dict[str, Callable[[AstrMessageEvent], str | None]] = {
     "aiocqhttp": lambda e: f"{e.get_sender_id()}_{e.get_group_id()}",
     "slack": lambda e: f"{e.get_sender_id()}_{e.get_group_id()}",
@@ -70,6 +74,9 @@ class EventBus:
                 logger.error(
                     f"PipelineScheduler not found for id: {conf_id}, event ignored."
                 )
+                event.trace.record(
+                    "pipeline_end", status="error", error=_MISSING_SCHEDULER_TRACE_ERROR
+                )
                 continue
             self._apply_session_isolation(event, scheduler.ctx.astrbot_config)
             if event.unified_msg_origin != original_umo:
@@ -83,6 +90,11 @@ class EventBus:
                 if not scheduler:
                     logger.error(
                         f"PipelineScheduler not found for id: {conf_id}, event ignored."
+                    )
+                    event.trace.record(
+                        "pipeline_end",
+                        status="error",
+                        error=_MISSING_SCHEDULER_TRACE_ERROR,
                     )
                     continue
             # 指令日志（StarRequestSubStage）显示的配置档名
