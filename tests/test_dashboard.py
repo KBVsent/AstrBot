@@ -514,6 +514,7 @@ async def test_desktop_session_issues_jwt_without_password(
     secret = "desktop-session-secret-" * 2
     monkeypatch.setenv("ASTRBOT_DESKTOP_MANAGED", "1")
     monkeypatch.setenv("ASTRBOT_DESKTOP_SESSION_SECRET", secret)
+    assert app._dashboard_server is not None
     app._dashboard_server._rate_limiter_registry.clear()
 
     response = await app.test_client().post(
@@ -545,6 +546,7 @@ async def test_desktop_session_rejects_wrong_secret(
 ):
     monkeypatch.setenv("ASTRBOT_DESKTOP_MANAGED", "1")
     monkeypatch.setenv("ASTRBOT_DESKTOP_SESSION_SECRET", "a" * 64)
+    assert app._dashboard_server is not None
     app._dashboard_server._rate_limiter_registry.clear()
 
     response = await app.test_client().post(
@@ -566,6 +568,7 @@ async def test_desktop_session_endpoint_is_hidden_when_not_managed(
 ):
     monkeypatch.delenv("ASTRBOT_DESKTOP_MANAGED", raising=False)
     monkeypatch.delenv("ASTRBOT_DESKTOP_SESSION_SECRET", raising=False)
+    assert app._dashboard_server is not None
     app._dashboard_server._rate_limiter_registry.clear()
 
     response = await app.test_client().post(
@@ -588,6 +591,7 @@ async def test_desktop_session_suppresses_password_setup_and_warnings(
     secret = "desktop-session-secret-" * 2
     monkeypatch.setenv("ASTRBOT_DESKTOP_MANAGED", "1")
     monkeypatch.setenv("ASTRBOT_DESKTOP_SESSION_SECRET", secret)
+    assert app._dashboard_server is not None
     app._dashboard_server._rate_limiter_registry.clear()
     await _set_dashboard_password_change_required(core_lifecycle_td, True)
 
@@ -656,6 +660,7 @@ async def test_auth_rate_limit_uses_same_bucket_across_paths(
 ):
     """Same client IP shares a rate-limit bucket across different auth endpoints."""
     monkeypatch.setenv("ASTRBOT_TEST_MODE", "false")
+    assert app._dashboard_server is not None
     app._dashboard_server._rate_limiter_registry.clear()
     cfg = core_lifecycle_td.astrbot_config["dashboard"]
     rl_original = cfg.get("auth_rate_limit", {})
@@ -692,6 +697,7 @@ async def test_auth_rate_limit_separates_different_client_ips(
 ):
     """Different client IPs have independent rate-limit buckets."""
     monkeypatch.setenv("ASTRBOT_TEST_MODE", "false")
+    assert app._dashboard_server is not None
     app._dashboard_server._rate_limiter_registry.clear()
     cfg = core_lifecycle_td.astrbot_config["dashboard"]
     rl_original = cfg.get("auth_rate_limit", {})
@@ -740,6 +746,7 @@ async def test_auth_rate_limit_applies_to_v1_login(
 ):
     """The v1 login endpoint uses the same token-bucket limiter as legacy login."""
     monkeypatch.setenv("ASTRBOT_TEST_MODE", "false")
+    assert app._dashboard_server is not None
     app._dashboard_server._rate_limiter_registry.clear()
     cfg = core_lifecycle_td.astrbot_config["dashboard"]
     rl_original = cfg.get("auth_rate_limit", {})
@@ -780,6 +787,7 @@ async def test_auth_rate_limit_ignores_proxy_headers_by_default(
 ):
     """When trust_proxy_headers is False, all proxy-spoofed IPs fall back to the connection IP."""
     monkeypatch.setenv("ASTRBOT_TEST_MODE", "false")
+    assert app._dashboard_server is not None
     app._dashboard_server._rate_limiter_registry.clear()
     cfg = core_lifecycle_td.astrbot_config["dashboard"]
     rl_original = cfg.get("auth_rate_limit", {})
@@ -2359,7 +2367,9 @@ async def test_dashboard_ssl_missing_cert_and_key_falls_back_to_http(
             capture(info_messages),
         )
 
-        config = await server.run()
+        serve_coro = server.run()
+        assert serve_coro is not None
+        config = await serve_coro
 
         assert getattr(config, "certfile", None) is None
         assert getattr(config, "keyfile", None) is None

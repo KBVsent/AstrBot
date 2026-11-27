@@ -7,6 +7,7 @@ import os
 import tempfile
 import threading
 from pathlib import Path
+from typing import Any
 
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 from astrbot.core.utils.auth_password import (
@@ -41,6 +42,10 @@ class AstrBotConfig(dict):
     config_path: str
     default_config: dict
     schema: dict | None
+    _save_state_lock: threading.Lock
+    _save_commit_lock: threading.Lock
+    _save_revision: int
+    _save_committed_revision: int
 
     def __init__(
         self,
@@ -376,7 +381,7 @@ class AstrBotConfig(dict):
                     pass
         return committed
 
-    def __getattr__(self, item):
+    def __getattr__(self, item) -> Any:
         try:
             return self[item]
         except KeyError:

@@ -593,6 +593,7 @@ async def test_open_chat_send_config_resolution(
 
     update_route = AsyncMock()
     delete_route = AsyncMock()
+    assert app._dashboard_server is not None
     monkeypatch.setattr(
         app._dashboard_server.core_lifecycle.umop_config_router,
         "update_route",

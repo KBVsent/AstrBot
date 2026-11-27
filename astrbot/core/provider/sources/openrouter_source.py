@@ -1,3 +1,5 @@
+from typing import cast
+
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 
 from ..register import register_provider_adapter
@@ -15,13 +17,10 @@ class ProviderOpenRouter(ProviderOpenAIOfficial):
     ) -> None:
         super().__init__(provider_config, provider_settings)
         # Reference to: https://openrouter.ai/docs/api/reference/overview#headers
-        self.client._custom_headers["HTTP-Referer"] = (  # type: ignore
-            "https://github.com/AstrBotDevs/AstrBot"
-        )
-        self.client._custom_headers["X-OpenRouter-Title"] = "AstrBot"  # type: ignore
-        self.client._custom_headers["X-OpenRouter-Categories"] = (
-            "general-chat,personal-agent"  # type: ignore
-        )
+        headers = cast(dict[str, str], self.client._custom_headers)
+        headers["HTTP-Referer"] = "https://github.com/AstrBotDevs/AstrBot"
+        headers["X-OpenRouter-Title"] = "AstrBot"
+        headers["X-OpenRouter-Categories"] = "general-chat,personal-agent"
         self.reasoning_key = "reasoning"
 
     def _extract_reasoning_content(

@@ -1,14 +1,16 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
-from botpy import ConnectionSession
+from botpy import Client, ConnectionSession
 from botpy.errors import ForbiddenError
 from botpy.http import BotHttp
+from botpy.robot import Token
 
 from astrbot.api.platform import AstrBotMessage, MessageType, PlatformMetadata
 from astrbot.core.platform.sources.qqofficial import qqofficial_message_event
@@ -160,6 +162,7 @@ async def test_qq_sender_profiles_on_inbound_events(
     if is_group:
         assert event.message_obj.group.group_avatar is None
         request.assert_awaited_once()
+        assert request.await_args is not None
         assert request.await_args.args[0].path == "/v2/groups/{group_openid}/info"
     else:
         request.assert_not_awaited()
@@ -174,6 +177,7 @@ async def test_qq_sender_profiles_on_inbound_events(
     request.return_value = profile
     assert await event.get_user_info("user-1") == profile
     request.assert_awaited_once()
+    assert request.await_args is not None
     route = request.await_args.args[0]
     assert route.method == "GET"
     assert route.url == "https://api.bot.qq.com/v2/users/user-1/info"
@@ -196,10 +200,13 @@ async def test_user_info_lookup_decodes_json_with_charset_through_botpy(monkeypa
         monkeypatch.setattr(_UserInfoRoute, "DOMAIN", f"{server.host}:{server.port}")
         http = BotHttp(timeout=3)
         http._session = session
-        http._token = SimpleNamespace(
-            app_id="123",
-            check_token=AsyncMock(),
-            get_string=lambda: "QQBot local-test",
+        http._token = cast(
+            Token,
+            SimpleNamespace(
+                app_id="123",
+                check_token=AsyncMock(),
+                get_string=lambda: "QQBot local-test",
+            ),
         )
         message = AstrBotMessage()
         message.type = MessageType.FRIEND_MESSAGE
@@ -209,7 +216,7 @@ async def test_user_info_lookup_decodes_json_with_charset_through_botpy(monkeypa
             message,
             PlatformMetadata(name="qq_official", description="test", id="qq-test"),
             "user-1",
-            SimpleNamespace(api=SimpleNamespace(_http=http)),
+            cast(Client, SimpleNamespace(api=SimpleNamespace(_http=http))),
         )
 
         assert await event.get_user_info("user-1") == profile
@@ -244,7 +251,12 @@ async def test_user_info_lookup_returns_none_when_unavailable(user_openid, respo
         message,
         PlatformMetadata(name="qq_official", description="test", id="qq-test"),
         "user-1",
-        SimpleNamespace(api=SimpleNamespace(_http=SimpleNamespace(request=request))),
+        cast(
+            Client,
+            SimpleNamespace(
+                api=SimpleNamespace(_http=SimpleNamespace(request=request))
+            ),
+        ),
     )
 
     assert await event.get_user_info(user_openid) is None

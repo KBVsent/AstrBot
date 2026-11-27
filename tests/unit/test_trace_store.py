@@ -13,13 +13,16 @@ import weakref
 from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from opentelemetry.sdk.trace import Span, TracerProvider
 from opentelemetry.trace import format_span_id, get_current_span, get_tracer_provider
 
+from astrbot.core.astrbot_config_mgr import AstrBotConfigManager
 from astrbot.core.event_bus import EventBus
 from astrbot.core.log import LogBroker, LogManager
+from astrbot.core.pipeline.scheduler import PipelineScheduler
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
 from astrbot.core.platform.message_type import MessageType
@@ -56,7 +59,7 @@ def test_standard_ids_parents_and_immutable_snapshots(capture):
     assert re.fullmatch("[0-9a-f]{32}", trace.trace_id)
     assert re.fullmatch("[0-9a-f]{16}", trace.span_id)
     with trace.context():
-        root = get_current_span()
+        root = cast(Span, get_current_span())
         trace.record("event_received", platform_id="qq", kind="message")
         trace.record(
             "handler_start",
@@ -64,10 +67,10 @@ def test_standard_ids_parents_and_immutable_snapshots(capture):
             plugin="test",
             handler_full_name="test.handler",
         )
-        handler = get_current_span()
+        handler = cast(Span, get_current_span())
         handler_id = format_span_id(handler.get_span_context().span_id)
         trace.record("agent_start", kind="agent")
-        agent = get_current_span()
+        agent = cast(Span, get_current_span())
         agent_id = format_span_id(agent.get_span_context().span_id)
         trace.record("agent_tool_call", tool_name="weather")
         trace.record("agent_tool_result", tool_result="Sunny")
@@ -107,15 +110,18 @@ def test_standard_ids_parents_and_immutable_snapshots(capture):
     assert agent.parent == handler.get_span_context()
     for sdk_span in (root, handler, agent):
         assert isinstance(sdk_span, Span) and not sdk_span.is_recording()
+        assert sdk_span.context is not None
         packet = spans[format_span_id(sdk_span.context.span_id)]
         assert str(sdk_span.start_time) == packet["start_time_unix_nano"]
         assert str(sdk_span.end_time) == packet["end_time_unix_nano"]
         assert sdk_span.status.status_code.value == packet["status"]["code"]
+        assert sdk_span.attributes is not None
         assert dict(sdk_span.attributes) == packet["attributes"]
     events = [frame["event"] for frame in capture if "event" in frame]
     assert len(events) == len(root.events) == 1
     assert root.events[0].name == events[0]["name"] == "response_sent"
     assert str(root.events[0].timestamp) == events[0]["time_unix_nano"]
+    assert root.events[0].attributes is not None
     assert dict(root.events[0].attributes) == events[0]["attributes"]
     assert all("events" not in frame.get("span", {}) for frame in capture)
 
@@ -131,8 +137,11 @@ def test_sdk_context_is_isolated_and_restores_foreign_span(capture):
     try:
         with provider.get_tracer("plugin").start_as_current_span("plugin") as foreign:
             trace = TraceSpan("message")
-            assert trace._root.parent is None
-            assert trace._root.context.trace_id != foreign.context.trace_id
+            root = cast(Span, trace._root)
+            foreign_context = cast(Span, foreign).context
+            assert root.parent is None
+            assert root.context is not None and foreign_context is not None
+            assert root.context.trace_id != foreign_context.trace_id
             with trace_execution(trace):
                 assert get_current_span() is trace._root
             assert get_current_span() is foreign
@@ -291,6 +300,7 @@ async def test_concurrent_abandoned_spans_end(capture):
         await release.wait()
         assert not context.is_recording()
 
+    tasks: list[asyncio.Task] = []
     with pytest.raises(RuntimeError, match="Cancelled"), trace_execution(trace):
         trace.record("event_received")
         tasks = [asyncio.create_task(child(name)) for name in ("a", "b")]
@@ -402,7 +412,13 @@ async def test_discarded_message_finishes_trace(persisted, monkeypatch, reroute)
         ),
     }
     queue = asyncio.Queue()
-    bus = EventBus(queue, schedulers, SimpleNamespace(get_conf_info=routes.__getitem__))
+    bus = EventBus(
+        queue,
+        cast(dict[str, PipelineScheduler], schedulers),
+        cast(
+            AstrBotConfigManager, SimpleNamespace(get_conf_info=routes.__getitem__)
+        ),
+    )
     queue.put_nowait(dropped)
     queue.put_nowait(healthy)
     dispatch = asyncio.create_task(bus.dispatch())
@@ -514,6 +530,7 @@ def test_database_pages_filters_details_and_restart(persisted, capture):
     assert persisted.list_traces(plugins=True, query="Display Test")["total"] == 4
     assert persisted.list_traces(models=True)["total"] == 0
     detail = persisted.get_trace(traces[0].trace_id)
+    assert detail is not None
     assert len(detail["spans"]) == 2
     assert any(
         event["name"] == "response_sent"
@@ -526,6 +543,7 @@ def test_database_pages_filters_details_and_restart(persisted, capture):
     try:
         assert restarted.flush()
         detail = restarted.get_trace(traces[3].trace_id)
+        assert detail is not None
         assert detail["trace"]["state"] == "interrupted"
         assert detail["trace"]["has_errors"] is True
         assert all(span["end_time_unix_nano"] for span in detail["spans"])
@@ -847,7 +865,9 @@ def test_trace_usage_and_cleanup_preserve_running_traces(
         assert result["removed_traces"] == 1
         assert result["deleted_files"] == result["truncated_files"] == 0
         assert store.get_trace(finished.trace_id) is None
-        assert store.get_trace(running.trace_id)["trace"]["state"] == "running"
+        running_detail = store.get_trace(running.trace_id)
+        assert running_detail is not None
+        assert running_detail["trace"]["state"] == "running"
         assert log.read_bytes() == b"x" * 128
         assert path.exists()
         # Even a database placed inside temp is protected from cache cleanup.
@@ -856,7 +876,9 @@ def test_trace_usage_and_cleanup_preserve_running_traces(
         running.record("pipeline_end", status="success")
         assert store.append(capture[-1])
         assert store.flush()
-        assert store.get_trace(running.trace_id)["trace"]["state"] == "completed"
+        running_detail = store.get_trace(running.trace_id)
+        assert running_detail is not None
+        assert running_detail["trace"]["state"] == "completed"
         result = cleaner.cleanup("all")
         assert result["removed_traces"] == 1
         assert result["status"]["traces"]["size_bytes"] > 0

@@ -1,4 +1,5 @@
 import asyncio
+from typing import cast
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -117,7 +118,7 @@ async def test_import_documents(
 ):
     """Tests the import documents functionality."""
     test_client = app.test_client()
-    kb_helper = await core_lifecycle_td.kb_manager.get_kb("test_kb_id")
+    kb_helper = cast(AsyncMock, await core_lifecycle_td.kb_manager.get_kb("test_kb_id"))
     kb_helper.upload_document.reset_mock()
     kb_helper.upload_document.side_effect = None
 
@@ -146,6 +147,7 @@ async def test_import_documents(
 
     # Wait for background task to complete (mocked)
     # Since we mocked upload_document, it should be fast, but we might need to poll progress
+    progress_data: dict = {}
     for _ in range(10):
         progress_response = await test_client.get(
             f"/api/kb/document/upload/progress?task_id={task_id}",
@@ -182,7 +184,7 @@ async def test_import_documents(
 async def test_import_documents_returns_friendly_failure_message(
     core_lifecycle_td: AstrBotCoreLifecycle,
 ):
-    kb_helper = await core_lifecycle_td.kb_manager.get_kb("test_kb_id")
+    kb_helper = cast(AsyncMock, await core_lifecycle_td.kb_manager.get_kb("test_kb_id"))
     kb_helper.upload_document.reset_mock()
     kb_helper.upload_document.side_effect = KnowledgeBaseUploadError(
         stage="embedding",

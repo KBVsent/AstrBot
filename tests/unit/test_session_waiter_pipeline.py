@@ -3,14 +3,23 @@
 import asyncio
 import copy
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
 
 from astrbot.core.config.default import DEFAULT_CONFIG
 from astrbot.core.message.components import Plain
+from astrbot.core.pipeline.context import PipelineContext
 from astrbot.core.pipeline.process_stage import stage as processing
+from astrbot.core.pipeline.process_stage.method.agent_request import (
+    AgentRequestSubStage,
+)
+from astrbot.core.pipeline.process_stage.method.star_request import (
+    StarRequestSubStage,
+)
 from astrbot.core.pipeline.scheduler import PipelineScheduler
+from astrbot.core.pipeline.stage import Stage
 from astrbot.core.pipeline.waking_check import stage as waking
 from astrbot.core.pipeline.whitelist_check.stage import WhitelistCheckStage
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
@@ -90,18 +99,24 @@ async def test_session_waiter_pipeline(monkeypatch, private, state):
         enable_id_white_list=state == "blocked",
         id_whitelist=["another-session"],
     )
-    context = SimpleNamespace(
-        astrbot_config=config, astrbot_config_id="test", db_helper=None
-    )
-    context.plugin_manager = SimpleNamespace(
-        context=SimpleNamespace(get_config=lambda **_: config)
+    context = cast(
+        PipelineContext,
+        SimpleNamespace(
+            astrbot_config=config,
+            astrbot_config_id="test",
+            db_helper=None,
+            plugin_manager=SimpleNamespace(
+                context=SimpleNamespace(get_config=lambda **_: config)
+            ),
+        ),
     )
     message = AstrBotMessage()
     message.type = MessageType.FRIEND_MESSAGE if private else MessageType.GROUP_MESSAGE
     message.sender = MessageMember(user_id="user", nickname="User")
-    message.message = [Plain("/next" if state == "ordinary" else "next")]
+    plain = Plain("/next" if state == "ordinary" else "next")
+    message.message = [plain]
     event = AstrMessageEvent(
-        message.message[0].text,
+        plain.text,
         message,
         PlatformMetadata(id="test", name="test", description="Test"),
         "session",
@@ -131,23 +146,33 @@ async def test_session_waiter_pipeline(monkeypatch, private, state):
     await whitelist.initialize(context)
     process = processing.ProcessStage()
     process.ctx = context
-    process.star_request_sub_stage = SimpleNamespace(process=AsyncMock())
+    star_request_process = AsyncMock()
+    process.star_request_sub_stage = cast(
+        StarRequestSubStage, SimpleNamespace(process=star_request_process)
+    )
 
     async def agent(current):
         current.set_extra("agent_called", True)
         yield
 
-    process.agent_sub_stage = SimpleNamespace(process=agent)
+    process.agent_sub_stage = cast(
+        AgentRequestSubStage, SimpleNamespace(process=agent)
+    )
     preprocess = AsyncMock(
         side_effect=lambda current: current.set_extra("preprocessed", True)
     )
     scheduler = object.__new__(PipelineScheduler)
-    scheduler.stages = [wake, whitelist, SimpleNamespace(process=preprocess), process]
+    scheduler.stages = [
+        wake,
+        whitelist,
+        cast(Stage, SimpleNamespace(process=preprocess)),
+        process,
+    ]
     await scheduler._process_stages(event)
 
     consumed = state in {"waiting", "custom"}
     assert waiter.handler.await_count == int(consumed)
-    process.star_request_sub_stage.process.assert_not_called()
+    star_request_process.assert_not_called()
     assert bool(event.get_extra("agent_called", False)) == (state == "ordinary")
     if consumed:
         waiter.handler.assert_awaited_once_with(waiter.session_controller, event)
