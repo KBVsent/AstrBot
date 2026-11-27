@@ -34,6 +34,7 @@ from astrbot.core.star.filter.event_message_type import (
     EventMessageTypeFilter,
 )
 from astrbot.core.star.filter.permission import PermissionType, PermissionTypeFilter
+from astrbot.core.star.register.star_handler import register_command
 from astrbot.core.star.star import star_map
 from astrbot.core.star.star_handler import (
     EventType,
@@ -374,6 +375,38 @@ async def test_list_commands_for_follows_sender_and_session(registry, config, ro
 
     config["disabled_plugins"] = ["test_plugin"]
     assert list_commands_for(event, config, False) == []
+
+
+@pytest.mark.asyncio
+async def test_docstring_args_describe_command_params(registry, config):
+    async def cmd_find(self, event, title: str = ""):
+        """Find a song.
+
+        Args:
+            title: Song title or alias.
+        """
+        yield
+
+    cmd_find.__module__ = MODULE
+    register_command("find")(cmd_find)
+    md = registry.get_handler_by_full_name(f"{MODULE}_cmd_find")
+    assert md is not None
+    md.handler = functools.partial(cmd_find, None)
+    event = make_event("/x")
+    await wake(config, event)
+
+    (find,) = list_commands_for(event, config, False)
+    # Menus show the summary only.
+    assert find.description == md.desc == "Find a song."
+    assert find.params == [
+        CommandParam(
+            "title",
+            "str",
+            required=False,
+            default="",
+            description="Song title or alias.",
+        )
+    ]
 
 
 # Command groups, failed redispatch and stage shutdown.

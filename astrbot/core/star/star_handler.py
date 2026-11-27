@@ -277,6 +277,9 @@ class StarHandlerMetadata(Generic[H]):
     desc: str = ""
     """Handler 的描述信息"""
 
+    param_docs: dict[str, str] = field(default_factory=dict)
+    """Parameter descriptions from the docstring's Args section, by parameter name."""
+
     extras_configs: dict = field(default_factory=dict)
     """插件注册的一些其他的信息, 如 priority 等"""
 

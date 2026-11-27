@@ -64,6 +64,14 @@ def get_handler_or_create(
     # 插件handler的附加额外信息
     if handler.__doc__:
         md.desc = handler.__doc__.strip()
+        try:
+            doc = docstring_parser.parse(handler.__doc__)
+        except docstring_parser.ParseError:
+            pass
+        else:
+            # Args and other sections go to param_docs or are dropped, so menus show only the summary.
+            md.desc = (doc.description or "").strip()
+            md.param_docs = {p.arg_name: p.description or "" for p in doc.params}
     if "desc" in kwargs:
         md.desc = kwargs["desc"]
         del kwargs["desc"]

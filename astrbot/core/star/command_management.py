@@ -31,6 +31,8 @@ class CommandParam:
     default: Any = None
     greedy: bool = False
     """Takes the rest of the arguments as one string."""
+    description: str = ""
+    """From the Args section of the handler's docstring."""
 
 
 @dataclass
@@ -388,14 +390,16 @@ def _build_descriptor(handler: StarHandlerMetadata) -> CommandDescriptor | None:
         is_group=isinstance(filter_ref, CommandGroupFilter),
         is_sub_command=is_sub_command,
         reserved=plugin_meta.reserved if plugin_meta else False,
-        params=_command_params(filter_ref)
+        params=_command_params(filter_ref, handler.param_docs)
         if isinstance(filter_ref, CommandFilter)
         else [],
     )
     return descriptor
 
 
-def _command_params(command_filter: CommandFilter) -> list[CommandParam]:
+def _command_params(
+    command_filter: CommandFilter, param_docs: dict[str, str]
+) -> list[CommandParam]:
     """Read handler_params with the rules of CommandFilter.validate_and_convert_params."""
     params = []
     for name, value in command_filter.handler_params.items():
@@ -413,6 +417,8 @@ def _command_params(command_filter: CommandFilter) -> list[CommandParam]:
         else:
             type_name = "any" if value is None else type(value).__name__
             params.append(CommandParam(name, type_name, required=False, default=value))
+    for param in params:
+        param.description = param_docs.get(param.name, "")
     return params
 
 
