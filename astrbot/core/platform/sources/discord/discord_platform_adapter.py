@@ -842,6 +842,7 @@ class DiscordPlatformAdapter(Platform):
                 "registering guild-scoped commands only (user install disabled)."
             )
 
+        handlers = self._slash_handlers()
         for cmd_name, entry in schemas.items():
             if not isinstance(entry, dict):
                 logger.warning(
@@ -867,7 +868,10 @@ class DiscordPlatformAdapter(Platform):
             description = (str(entry.get("description") or f"Command: {cmd_name}"))[
                 :100
             ]
-            options = self._build_options(entry.get("options"))
+            options = self._build_options(
+                entry.get("options"),
+                handlers[cmd_name][1].param_docs if cmd_name in handlers else {},
+            )
             # ephemeral 私密响应：per-trigger 静态位，defer 时刻锁定（事件还没进 pipeline）。
             ephemeral = bool(entry.get("ephemeral", False))
 
@@ -1149,9 +1153,36 @@ class DiscordPlatformAdapter(Platform):
         无实例状态依赖（只走全局 registry），声明为 staticmethod 便于 WebUI 路由在没有
         运行中适配器实例时也能调用（如平台被禁用）。
         """
-        schemas: dict[str, dict] = {}
+        return {
+            cmd_name: {
+                "enabled": True,
+                "slash_name": cmd_name,
+                "description": description,
+                "description_localizations": {},
+                "options": [
+                    {
+                        "name": "params",
+                        "description": "指令的所有参数",
+                        "type": "string",
+                        "description_localizations": {},
+                        "required": False,
+                    },
+                ],
+                "ephemeral": False,
+            }
+            for cmd_name, (
+                description,
+                _,
+            ) in DiscordPlatformAdapter._slash_handlers().items()
+        }
+
+    @staticmethod
+    def _slash_handlers() -> dict[str, tuple[str, StarHandlerMetadata]]:
+        """可注册为斜杠指令的指令名 → (默认说明, handler)；同名指令多个 handler 时首个为准。"""
+        found: dict[str, tuple[str, StarHandlerMetadata]] = {}
         for handler_md in star_handlers_registry:
-            if not star_map[handler_md.handler_module_path].activated:
+            plugin = star_map.get(handler_md.handler_module_path)
+            if plugin is None or not plugin.activated:
                 continue
             if not handler_md.enabled:
                 continue
@@ -1159,28 +1190,9 @@ class DiscordPlatformAdapter(Platform):
                 cmd_info = DiscordPlatformAdapter._extract_command_info(
                     event_filter, handler_md
                 )
-                if not cmd_info:
-                    continue
-                cmd_name, description, _ = cmd_info
-                if cmd_name in schemas:
-                    continue  # 同名指令多个 handler，首个为准
-                schemas[cmd_name] = {
-                    "enabled": True,
-                    "slash_name": cmd_name,
-                    "description": description,
-                    "description_localizations": {},
-                    "options": [
-                        {
-                            "name": "params",
-                            "description": "指令的所有参数",
-                            "type": "string",
-                            "description_localizations": {},
-                            "required": False,
-                        },
-                    ],
-                    "ephemeral": False,
-                }
-        return schemas
+                if cmd_info and cmd_info[0] not in found:
+                    found[cmd_info[0]] = (cmd_info[1], handler_md)
+        return found
 
     def _persist_seeded_schemas(self, schemas: dict) -> None:
         """把播种出的注册表写回配置并持久化到 data/cmd_config.json。"""
@@ -1208,8 +1220,12 @@ class DiscordPlatformAdapter(Platform):
                 "they won't persist across restarts.",
             )
 
-    def _build_options(self, raw_options: Any) -> list[discord.Option]:
+    def _build_options(
+        self, raw_options: Any, param_docs: dict[str, str]
+    ) -> list[discord.Option]:
         """从注册表条目的 options 构造 Discord 选项；未指定时给单个通用 params 选项。
+
+        选项没写 description 时，取指令 docstring Args 里同名参数的说明，再没有就用选项名。
 
         作为框架能力，支持 Discord 全部参数类型（见 ``type_map``）。触发时回调按值的实际类型
         通用地映射进 AstrBot 消息模型（见 ``_create_dynamic_callback``）：标量入 message_str
@@ -1257,7 +1273,9 @@ class DiscordPlatformAdapter(Platform):
                 opt_type = "string"
             opt_kwargs: dict[str, Any] = {
                 "name": name,
-                "description": (str(spec.get("description") or name))[:100],
+                "description": (
+                    str(spec.get("description") or param_docs.get(name) or name)
+                )[:100],
                 "required": bool(spec.get("required", False)),
             }
             loc = self._filter_localizations(spec.get("description_localizations"))

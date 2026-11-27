@@ -1,5 +1,6 @@
 import asyncio
 import json
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
@@ -21,7 +22,9 @@ def _fake_slash_command(**kwargs):
     return cmd
 
 
-def _build_adapter(monkeypatch: pytest.MonkeyPatch, extra_config: dict | None = None):
+def _build_adapter(
+    monkeypatch: pytest.MonkeyPatch, extra_config: dict | None = None
+) -> tuple[Any, Any]:
     """构造真实适配器（真实 discord，构造函数不联网），仅注入 mock client。
 
     用 DiscordSyncError 顶替 discord.HTTPException，让 `except discord.HTTPException`
@@ -62,7 +65,7 @@ def _stub_schema_build(monkeypatch, adapter, mod, schemas: dict | None = None) -
             or {"ping": {"enabled": True, "slash_name": "ping", "description": "ping"}}
         ),
     )
-    monkeypatch.setattr(adapter, "_build_options", lambda _raw: [])
+    monkeypatch.setattr(adapter, "_build_options", lambda _raw, _docs: [])
     monkeypatch.setattr(mod.discord, "SlashCommand", _fake_slash_command, raising=False)
 
 
@@ -368,3 +371,49 @@ def test_pycord_name_fallback_matches_global_command_without_data_guild_id():
         guild_id == cmd.guild_ids
         or (isinstance(cmd.guild_ids, list) and guild_id in cmd.guild_ids)
     )
+
+
+def test_option_without_description_uses_the_param_doc(monkeypatch):
+    from types import SimpleNamespace
+
+    from astrbot.core.star.filter.command import CommandFilter
+    from astrbot.core.star.star_handler import EventType, StarHandlerMetadata
+
+    adapter, mod = _build_adapter(monkeypatch)
+
+    async def find(event, title: str = "", page: str = ""):
+        yield
+
+    md = StarHandlerMetadata(
+        event_type=EventType.AdapterMessageEvent,
+        handler_full_name="plugin_find",
+        handler_name="find",
+        handler_module_path="plugin",
+        handler=find,
+        event_filters=[CommandFilter("find")],
+        desc="Find a song.",
+        param_docs={"title": "Song title or alias."},
+    )
+    monkeypatch.setattr(mod, "star_handlers_registry", [md])
+    monkeypatch.setattr(mod, "star_map", {"plugin": SimpleNamespace(activated=True)})
+    built = []
+    monkeypatch.setattr(
+        mod.discord,
+        "SlashCommand",
+        lambda **kwargs: built.append(kwargs) or _fake_slash_command(**kwargs),
+        raising=False,
+    )
+    options = [{"name": "title"}, {"name": "page"}, {"name": "x", "description": "X"}]
+    monkeypatch.setattr(
+        adapter,
+        "_load_or_seed_command_schemas",
+        lambda: {"find": {"description": "Find", "options": options}},
+    )
+
+    adapter._build_and_add_commands()
+
+    assert [o.description for o in built[0]["options"]] == [
+        "Song title or alias.",
+        "page",
+        "X",
+    ]
