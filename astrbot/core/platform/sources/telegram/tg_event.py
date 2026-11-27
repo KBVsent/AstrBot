@@ -333,7 +333,11 @@ class TelegramPlatformEvent(AstrMessageEvent):
         image_path = None
 
         action_rows = [i for i in message.chain if isinstance(i, ActionRow)]
-        reply_markup = cls._build_inline_keyboard(action_rows)
+        reply_markup = None
+        if action_rows:
+            reply_markup = await asyncio.to_thread(
+                cls._build_inline_keyboard, action_rows
+            )
         renderable_indexes = [
             index
             for index, component in enumerate(message.chain)
@@ -362,7 +366,7 @@ class TelegramPlatformEvent(AstrMessageEvent):
         await cls._send_chat_action(client, user_name, action, message_thread_id)
 
         for index, i in enumerate(message.chain):
-            payload = {
+            payload: dict[str, Any] = {
                 "chat_id": user_name,
             }
             if has_reply:
@@ -414,7 +418,7 @@ class TelegramPlatformEvent(AstrMessageEvent):
                 (row.fallback_text for row in action_rows if row.fallback_text),
                 "Choose an option:",
             )
-            payload = {"chat_id": user_name}
+            payload: dict[str, Any] = {"chat_id": user_name}
             if reply_markup is not None:
                 payload["reply_markup"] = reply_markup
             if has_reply:

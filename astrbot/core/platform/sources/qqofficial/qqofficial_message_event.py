@@ -1752,8 +1752,12 @@ class QQOfficialMessageEvent(AstrMessageEvent):
         if keyboard_payload is None and pending_buttons:
             keyboard_payload = QQCKeyboard(rows=[pending_buttons]).to_dict()
         # 通用 ActionRow 只在没有原生键盘时生效
-        if keyboard_payload is None:
-            keyboard_payload = QQOfficialMessageEvent._parse_keyboard(message)
+        if keyboard_payload is None and any(
+            isinstance(part, ActionRow) for part in message.chain
+        ):
+            keyboard_payload = await asyncio.to_thread(
+                QQOfficialMessageEvent._parse_keyboard, message
+            )
             if keyboard_payload and not plain_text:
                 action_rows = [
                     row for row in message.chain if isinstance(row, ActionRow)

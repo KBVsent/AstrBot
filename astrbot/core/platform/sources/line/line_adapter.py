@@ -43,7 +43,7 @@ from astrbot.api.platform import (
 from astrbot.core.platform.astr_message_event import MessageSesion
 from astrbot.core.platform.button_interaction import (
     BUTTON_CALLBACK_PREFIX,
-    decode_button_callback,
+    decode_button_callback_async,
 )
 from astrbot.core.utils.media_utils import MediaResolver, detect_file_mime_type_async
 from astrbot.core.utils.webhook_utils import log_webhook_info
@@ -442,7 +442,7 @@ class LinePlatformAdapter(Platform):
         )
 
         if event_type == "postback":
-            return self._fill_postback_message(abm, event)
+            return await self._fill_postback_message(abm, event)
         return await self._fill_message_event(abm, event)
 
     @staticmethod
@@ -456,7 +456,7 @@ class LinePlatformAdapter(Platform):
             )
         return int(time.time())
 
-    def _fill_postback_message(
+    async def _fill_postback_message(
         self, abm: AstrBotMessage, event: dict[str, Any]
     ) -> AstrBotMessage:
         """postback 以结构化交互事件进入 pipeline，不转换成消息组件或文字命令。
@@ -472,7 +472,9 @@ class LinePlatformAdapter(Platform):
         if isinstance(payload, str) and payload.startswith(BUTTON_CALLBACK_PREFIX):
             # 通用按钮的点击：过期提示由 WakingCheckStage 发，这里只负责还原
             try:
-                action_id, data = decode_button_callback(payload, allow_expired=True)
+                action_id, data = await decode_button_callback_async(
+                    payload, allow_expired=True
+                )
             except ValueError as exc:
                 logger.warning("[LINE] 无法还原按钮回调: %s", exc)
             else:

@@ -36,7 +36,7 @@ from astrbot.core.platform.astr_message_event import MessageSesion
 from astrbot.core.platform.button_interaction import (
     BUTTON_ACTION_EXPIRED_MESSAGE,
     ButtonActionExpiredError,
-    decode_button_callback,
+    decode_button_callback_async,
 )
 from astrbot.core.star.filter.command import CommandFilter
 from astrbot.core.star.filter.command_group import CommandGroupFilter
@@ -478,7 +478,7 @@ class TelegramPlatformAdapter(Platform):
         data = None
         try:
             if isinstance(query.data, str):
-                action_id, data = decode_button_callback(query.data)
+                action_id, data = await decode_button_callback_async(query.data)
         except ButtonActionExpiredError:
             try:
                 await query.answer(text=BUTTON_ACTION_EXPIRED_MESSAGE, show_alert=True)
@@ -515,7 +515,9 @@ class TelegramPlatformAdapter(Platform):
                 and getattr(source_message, "is_topic_message", False)
                 and getattr(source_message, "message_thread_id", None)
             ):
-                message.group_id += f"#{source_message.message_thread_id}"
+                message.group_id += (
+                    f"#{getattr(source_message, 'message_thread_id')}"
+                )
                 message.session_id = message.group_id
 
         source_message_id = (
@@ -651,7 +653,7 @@ class TelegramPlatformAdapter(Platform):
                 group_id=group_id,
                 group_name=group_name,
             )
-            message._telegram_topic_name = topic_name
+            setattr(message, "_telegram_topic_name", topic_name)  # noqa: B010
         message.message_id = str(update.message.message_id)
         _from_user = update.message.from_user
         if not _from_user:
@@ -679,16 +681,17 @@ class TelegramPlatformAdapter(Platform):
             reply_abm = await self.convert_message(reply_update, context, False)
 
             if reply_abm:
-                quote_text = update.message.quote.text if update.message.quote else None
+                quote = update.message.quote
+                quote_text = quote.text if quote else None
                 reply_chain = reply_abm.message
                 reply_message_str = reply_abm.message_str
-                if quote_text:
+                if quote and quote_text:
                     quote_utf16 = quote_text.encode("utf-16-le")
                     original = update.message.reply_to_message
                     original_utf16 = (original.text or original.caption or "").encode(
                         "utf-16-le"
                     )
-                    start = update.message.quote.position * 2
+                    start = quote.position * 2
                     end = start + len(quote_utf16)
                     # Telegram omits links from quote entities; use the matched source.
                     if original_utf16[start:end] == quote_utf16:

@@ -36,7 +36,7 @@ from astrbot.api.platform import (
 from astrbot.core.platform.astr_message_event import MessageSesion
 from astrbot.core.platform.button_interaction import (
     BUTTON_CALLBACK_PREFIX,
-    decode_button_callback,
+    decode_button_callback_async,
 )
 from astrbot.core.star.filter.command import CommandFilter
 from astrbot.core.star.filter.command_group import CommandGroupFilter
@@ -370,7 +370,7 @@ class DiscordPlatformAdapter(Platform):
         abm.message_id = str(message.id)
         return abm
 
-    def _convert_interaction_to_abm(self, data: dict) -> AstrBotMessage:
+    async def _convert_interaction_to_abm(self, data: dict) -> AstrBotMessage:
         """将组件交互（按钮 / select / modal 提交）转换为 AstrBotMessage。
 
         交互不靠文本路由，靠 custom_id；message_str 留空，由处理器
@@ -399,7 +399,7 @@ class DiscordPlatformAdapter(Platform):
         if custom_id.startswith(BUTTON_CALLBACK_PREFIX):
             # 通用按钮的点击：过期提示由 WakingCheckStage 发，这里只负责还原
             try:
-                action_id, callback_data = decode_button_callback(
+                action_id, callback_data = await decode_button_callback_async(
                     custom_id, allow_expired=True
                 )
             except ValueError as exc:
@@ -480,7 +480,7 @@ class DiscordPlatformAdapter(Platform):
     async def convert_message(self, data: dict) -> AstrBotMessage:
         """将平台消息转换成 AstrBotMessage（普通消息 / 组件交互两类）"""
         if data.get("type") == "interaction":
-            abm = self._convert_interaction_to_abm(data)
+            abm = await self._convert_interaction_to_abm(data)
         else:
             abm = self._convert_message_to_abm(data)
             await self._attach_quoted_message(abm, data["message"])

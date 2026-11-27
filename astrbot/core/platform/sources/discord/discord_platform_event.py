@@ -38,7 +38,7 @@ from .components import DiscordEmbed, DiscordView, action_rows_to_discord_view
 
 # 自定义Discord视图组件（兼容旧版本）
 class DiscordViewComponent(BaseMessageComponent):
-    type: str = "discord_view"
+    type: str = "discord_view"  # type: ignore[assignment]
     # discord.ui.View 是非 pydantic 类型，需 arbitrary_types_allowed；按字段声明（不能 self.view=）
     view: discord.ui.View
 
@@ -460,7 +460,7 @@ class DiscordPlatformEvent(AstrMessageEvent):
                 logger.warning(
                     "[Discord] Common ActionRow components override a legacy Discord view."
                 )
-            view = action_rows_to_discord_view(action_rows)
+            view = await action_rows_to_discord_view(action_rows)
 
         content = "".join(content_parts)
         if len(content) > 2000:

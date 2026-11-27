@@ -10,12 +10,14 @@
 """
 
 import asyncio
+import logging
 import os
 import threading
 import time
 import traceback
 from asyncio import Queue
 from pathlib import Path
+from typing import cast
 
 from astrbot.api import logger, sp
 from astrbot.core import LogBroker, LogManager
@@ -157,15 +159,21 @@ class AstrBotCoreLifecycle:
         logger.info("AstrBot v" + VERSION)
         if os.environ.get("TESTING", ""):
             LogManager.configure_logger(
-                logger, self.astrbot_config, override_level="DEBUG"
+                cast(logging.Logger, logger),
+                self.astrbot_config,
+                override_level="DEBUG",
             )
         else:
-            LogManager.configure_logger(logger, self.astrbot_config)
+            LogManager.configure_logger(
+                cast(logging.Logger, logger), self.astrbot_config
+            )
 
         await self.db.initialize()
         button_callback_db_path = getattr(self.db, "db_path", None)
         if isinstance(button_callback_db_path, (str, Path)):
-            configure_button_callback_registry(button_callback_db_path)
+            await asyncio.to_thread(
+                configure_button_callback_registry, button_callback_db_path
+            )
         if sp.db_helper is self.db:
             await sp.initialize()
 

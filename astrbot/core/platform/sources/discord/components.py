@@ -5,10 +5,10 @@ from astrbot.api.message_components import (
     BaseMessageComponent,
     Button,
 )
-from astrbot.core.platform.button_interaction import encode_button_callback
+from astrbot.core.platform.button_interaction import encode_button_callback_async
 
 
-def action_rows_to_discord_view(
+async def action_rows_to_discord_view(
     action_rows: list[ActionRow],
 ) -> discord.ui.View:
     """Convert common action rows to a Discord view.
@@ -46,7 +46,7 @@ def action_rows_to_discord_view(
                     row=row_index,
                 )
             elif isinstance(button.action, Button.CallbackAction):
-                custom_id = encode_button_callback(
+                custom_id = await encode_button_callback_async(
                     button.id,
                     button.action.data,
                     expires_at=action_row.action_expires_at,
@@ -79,7 +79,7 @@ class _DiscordComponent(BaseMessageComponent):
 class DiscordEmbed(_DiscordComponent):
     """Discord Embed消息组件"""
 
-    type: str = "discord_embed"
+    type: str = "discord_embed"  # type: ignore[assignment]
     title: str | None = None
     description: str | None = None
     color: int | None = None
@@ -121,7 +121,7 @@ class DiscordEmbed(_DiscordComponent):
 class DiscordButton(_DiscordComponent):
     """Discord按钮组件"""
 
-    type: str = "discord_button"
+    type: str = "discord_button"  # type: ignore[assignment]
     label: str = ""
     custom_id: str | None = None
     style: str = "primary"
@@ -142,7 +142,7 @@ class DiscordSelect(_DiscordComponent):
     选中后走 component 交互，event.get_interaction_values() 取选中值。
     """
 
-    type: str = "discord_select"
+    type: str = "discord_select"  # type: ignore[assignment]
     custom_id: str = ""
     placeholder: str | None = None
     options: list[dict] = []
@@ -156,7 +156,7 @@ class DiscordSelect(_DiscordComponent):
 class DiscordReference(_DiscordComponent):
     """Discord引用组件"""
 
-    type: str = "discord_reference"
+    type: str = "discord_reference"  # type: ignore[assignment]
     message_id: str = ""
     channel_id: str = ""
 
@@ -164,7 +164,7 @@ class DiscordReference(_DiscordComponent):
 class DiscordView(_DiscordComponent):
     """Discord视图组件，包含按钮和选择菜单"""
 
-    type: str = "discord_view"
+    type: str = "discord_view"  # type: ignore[assignment]
     # 用裸 list 注解，避免 pydantic 对元素做模型强制/复制而丢失 DiscordButton/DiscordSelect 子类
     components: list = []
     timeout: float | None = None

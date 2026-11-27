@@ -101,7 +101,9 @@ async def test_platform_callback_honors_row_deadline(
             .callback_data
         )
     elif platform == "discord":
-        token = cast(Any, action_rows_to_discord_view([row]).children[0]).custom_id
+        token = cast(
+            Any, (await action_rows_to_discord_view([row])).children[0]
+        ).custom_id
     elif platform == "qq":
         token = cast(Any, QQOfficialMessageEvent._parse_keyboard(chain))["content"][
             "rows"

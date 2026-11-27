@@ -34,7 +34,7 @@ from astrbot.api.message_components import (
 from astrbot.core import astrbot_config
 from astrbot.core.platform.astr_message_event import MessageType
 from astrbot.core.platform.astrbot_message import Group, MessageMember
-from astrbot.core.platform.button_interaction import encode_button_callback
+from astrbot.core.platform.button_interaction import encode_button_callback_async
 from astrbot.core.utils.media_utils import MediaResolver
 
 from .components import LineFlex, LineFlexMedia, LineQuickReply, LineRawMessage
@@ -259,7 +259,7 @@ async def _component_to_message_object(
                 continue
 
             if isinstance(button.action, Button.CallbackAction):
-                callback_data = encode_button_callback(
+                callback_data = await encode_button_callback_async(
                     button.id,
                     button.action.data,
                     expires_at=segment.action_expires_at,

@@ -30,6 +30,7 @@ import time
 import uuid
 from enum import Enum
 from pathlib import Path, PurePosixPath
+from threading import Lock
 from typing import Any, ClassVar, Literal, TypeAlias
 
 from deprecated import deprecated
@@ -100,7 +101,7 @@ class BaseMessageComponent(BaseModel):
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
 
-    def __repr_args__(self):
+    def __repr_args__(self) -> list[tuple[str | None, Any]]:
         """截断超长 / base64 字段值，避免 repr() 与日志输出被 base64 正文污染。
 
         覆盖 pydantic 默认 repr，作用于所有消息组件（Image/Record/Video/File 等），
@@ -116,8 +117,7 @@ class BaseMessageComponent(BaseModel):
                     return f"{value[:max_len]}...<{len(value)} chars>"
             return value
 
-        for key, value in super().__repr_args__():
-            yield key, truncate(value)
+        return [(key, truncate(value)) for key, value in super().__repr_args__()]
 
     def toDict(self):
         data = {}
@@ -201,7 +201,7 @@ class Button(BaseMessageComponent):
 
     def toDict(self) -> dict:
         """Serialize the button using the public message component format."""
-        action = {"type": self.action.type}
+        action: dict[str, Any] = {"type": self.action.type}
         if isinstance(self.action, Button.CallbackAction):
             if self.action.data is not None:
                 action["data"] = self.action.data
@@ -216,6 +216,9 @@ class Button(BaseMessageComponent):
                 "style": self.style.value,
             },
         }
+
+
+_action_row_deadline_lock = Lock()
 
 
 class ActionRow(BaseMessageComponent):
@@ -234,8 +237,12 @@ class ActionRow(BaseMessageComponent):
         Returns:
             Unix timestamp for this row's callback expiry, or None if unlimited.
         """
-        if self.action_timeout is not None and self._action_expires_at is None:
-            self._action_expires_at = time.time() + self.action_timeout
+        timeout = self.action_timeout
+        if timeout is not None and self._action_expires_at is None:
+            # Platform workers may render the same row concurrently.
+            with _action_row_deadline_lock:
+                if self._action_expires_at is None:
+                    self._action_expires_at = time.time() + timeout
         return self._action_expires_at
 
     def toDict(self) -> dict:
@@ -564,7 +571,7 @@ class At(BaseMessageComponent):
 
 
 class AtAll(At):
-    qq: str = "all"
+    qq: str = "all"  # type: ignore[assignment]
 
     def __init__(self, **_) -> None:
         super().__init__(**_)
