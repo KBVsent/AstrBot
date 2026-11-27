@@ -242,10 +242,26 @@ class TestAstrBotConfigLoad:
     @pytest.mark.parametrize(
         "member",
         [
-            {"allow_execution": False, "allow_network": False, "filesystem_scope": "workspace"},
-            {"allow_execution": False, "allow_network": False, "filesystem_scope": "host"},
-            {"allow_execution": True, "allow_network": False, "filesystem_scope": "workspace"},
-            {"allow_execution": True, "allow_network": True, "filesystem_scope": "host"},
+            {
+                "allow_execution": False,
+                "allow_network": False,
+                "filesystem_scope": "workspace",
+            },
+            {
+                "allow_execution": False,
+                "allow_network": False,
+                "filesystem_scope": "host",
+            },
+            {
+                "allow_execution": True,
+                "allow_network": False,
+                "filesystem_scope": "workspace",
+            },
+            {
+                "allow_execution": True,
+                "allow_network": True,
+                "filesystem_scope": "host",
+            },
         ],
     )
     def test_windows_workspace_upgrade_preserves_other_member_policies(
@@ -263,7 +279,10 @@ class TestAstrBotConfigLoad:
 
         loaded = AstrBotConfig(config_path=str(config_path))
 
-        assert loaded["provider_settings"]["computer_use_local_permissions"]["member"] == member
+        assert (
+            loaded["provider_settings"]["computer_use_local_permissions"]["member"]
+            == member
+        )
 
     def test_first_deploy_flag(self, temp_config_path, minimal_default_config):
         """Test first_deploy flag is set for new config."""

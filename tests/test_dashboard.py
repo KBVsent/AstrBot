@@ -2384,22 +2384,33 @@ async def test_dashboard_ssl_missing_cert_and_key_falls_back_to_http(
 
 @pytest.mark.asyncio
 async def test_agent_config_accepts_default_persona(
-    app: FastAPIAppAdapter, authenticated_header: dict,
+    app: FastAPIAppAdapter,
+    authenticated_header: dict,
 ):
     test_client = app.test_client()
     response = await test_client.post(
         "/api/v1/agent-configs",
-        json={"name": "planner", "runtime": "astrbot", "config": {"persona": {"persona_id": "default"}}},
+        json={
+            "name": "planner",
+            "runtime": "astrbot",
+            "config": {"persona": {"persona_id": "default"}},
+        },
         headers=authenticated_header,
     )
     assert response.status_code == 200
     saved = (await response.get_json())["data"]
     try:
-        response = await test_client.get(f"/api/v1/agent-configs/{saved['config_id']}", headers=authenticated_header)
+        response = await test_client.get(
+            f"/api/v1/agent-configs/{saved['config_id']}", headers=authenticated_header
+        )
         assert response.status_code == 200
-        assert (await response.get_json())["data"]["config"]["persona"]["persona_id"] == "default"
+        assert (await response.get_json())["data"]["config"]["persona"][
+            "persona_id"
+        ] == "default"
     finally:
-        await test_client.delete(f"/api/v1/agent-configs/{saved['config_id']}", headers=authenticated_header)
+        await test_client.delete(
+            f"/api/v1/agent-configs/{saved['config_id']}", headers=authenticated_header
+        )
 
 
 @pytest.mark.asyncio

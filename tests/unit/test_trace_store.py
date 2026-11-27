@@ -415,9 +415,7 @@ async def test_discarded_message_finishes_trace(persisted, monkeypatch, reroute)
     bus = EventBus(
         queue,
         cast(dict[str, PipelineScheduler], schedulers),
-        cast(
-            AstrBotConfigManager, SimpleNamespace(get_conf_info=routes.__getitem__)
-        ),
+        cast(AstrBotConfigManager, SimpleNamespace(get_conf_info=routes.__getitem__)),
     )
     queue.put_nowait(dropped)
     queue.put_nowait(healthy)

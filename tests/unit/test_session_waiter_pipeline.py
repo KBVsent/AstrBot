@@ -155,9 +155,7 @@ async def test_session_waiter_pipeline(monkeypatch, private, state):
         current.set_extra("agent_called", True)
         yield
 
-    process.agent_sub_stage = cast(
-        AgentRequestSubStage, SimpleNamespace(process=agent)
-    )
+    process.agent_sub_stage = cast(AgentRequestSubStage, SimpleNamespace(process=agent))
     preprocess = AsyncMock(
         side_effect=lambda current: current.set_extra("preprocessed", True)
     )

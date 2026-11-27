@@ -515,9 +515,7 @@ class TelegramPlatformAdapter(Platform):
                 and getattr(source_message, "is_topic_message", False)
                 and getattr(source_message, "message_thread_id", None)
             ):
-                message.group_id += (
-                    f"#{getattr(source_message, 'message_thread_id')}"
-                )
+                message.group_id += f"#{getattr(source_message, 'message_thread_id')}"
                 message.session_id = message.group_id
 
         source_message_id = (

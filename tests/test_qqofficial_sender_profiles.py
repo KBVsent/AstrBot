@@ -35,7 +35,6 @@ from astrbot.core.platform.sources.qqofficial_webhook.qo_webhook_server import (
 AVATAR_URL = "https://thirdqq.qlogo.cn/bqqthird?key=avatar-key&s=640"
 
 
-
 @pytest.fixture(autouse=True)
 def _clear_group_query_cache():
     qqofficial_message_event._GROUP_QUERY_CACHE.clear()
