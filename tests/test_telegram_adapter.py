@@ -1,7 +1,7 @@
 import asyncio
 import importlib
 import sys
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -29,7 +29,7 @@ from tests.fixtures.mocks.telegram import (
 
 _TELEGRAM_PLATFORM_ADAPTER = None
 _TELEGRAM_PLATFORM_EVENT = None
-_TELEGRAM_MODULES: dict[str, object] = {}
+_TELEGRAM_MODULES: dict[str, ModuleType] = {}
 
 
 def _build_telegram_patched_modules():
@@ -1159,6 +1159,7 @@ async def test_telegram_callback_query_becomes_button_interaction():
 
     query.answer.assert_awaited_once_with()
     adapter.handle_msg.assert_awaited_once()
+    assert adapter.handle_msg.await_args is not None
     message = adapter.handle_msg.await_args.args[0]
     assert message.session_id == "-100123"
     assert message.group_id == "-100123"
@@ -1305,10 +1306,11 @@ async def test_telegram_run_rebuilds_application_after_repeated_polling_errors()
         nonlocal adapter
         error_callback = kwargs["error_callback"]
         assert adapter is not None
+        threshold = adapter._polling_recovery_threshold
 
         async def _emit_errors():
             await asyncio.sleep(0)
-            for _ in range(adapter._polling_recovery_threshold):
+            for _ in range(threshold):
                 error_callback(MockTelegramNetworkError("proxy disconnected"))
 
         asyncio.create_task(_emit_errors())
@@ -1386,10 +1388,11 @@ async def test_telegram_run_rebuilds_fresh_application_after_recreate_init_failu
         nonlocal adapter
         error_callback = kwargs["error_callback"]
         assert adapter is not None
+        threshold = adapter._polling_recovery_threshold
 
         async def _emit_errors():
             await asyncio.sleep(0)
-            for _ in range(adapter._polling_recovery_threshold):
+            for _ in range(threshold):
                 error_callback(MockTelegramNetworkError("proxy disconnected"))
 
         asyncio.create_task(_emit_errors())
@@ -1428,3 +1431,41 @@ async def test_telegram_run_rebuilds_fresh_application_after_recreate_init_failu
     app_two.shutdown.assert_awaited()
     app_three.initialize.assert_awaited()
     app_three.start.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_telegram_streaming_edit_retries_failed_send_on_next_chunk():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    event = object.__new__(TelegramPlatformEvent)
+    event.client = MockTelegramBuilder.create_bot()
+    event.client.send_message = AsyncMock(
+        side_effect=[
+            RuntimeError("network"),
+            SimpleNamespace(message_id=1),
+            RuntimeError("network"),
+            SimpleNamespace(message_id=2),
+        ]
+    )
+    event.client.edit_message_text = AsyncMock()
+    event._ensure_typing = AsyncMock()
+
+    async def generator():
+        yield MessageChain([Comp.Plain("A")])
+        yield MessageChain([Comp.Plain("B")])
+        yield MessageChain(type="break")
+        yield MessageChain([Comp.Plain("C")])
+        yield MessageChain([Comp.Plain("D")])
+
+    await event._send_streaming_edit("123", None, {"chat_id": "123"}, generator())
+
+    assert [c.kwargs["text"] for c in event.client.send_message.await_args_list] == [
+        "A",
+        "AB",
+        "C",
+        "CD",
+    ]
+    edits = [
+        (c.kwargs["message_id"], c.kwargs["text"])
+        for c in event.client.edit_message_text.await_args_list
+    ]
+    assert edits == [(1, "AB")]

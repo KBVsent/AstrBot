@@ -4,7 +4,7 @@
 """
 
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -102,10 +102,10 @@ def create_mock_update(
     sticker: MagicMock | None = None,
     video_note: MagicMock | None = None,
     reply_to_message: MagicMock | None = None,
-    quote: MagicMock | None = None,
+    quote: Any = None,
     caption: str | None = None,
-    entities: list | None = None,
-    caption_entities: list | None = None,
+    entities: Sequence | None = None,
+    caption_entities: Sequence | None = None,
     message_thread_id: int | None = None,
     is_topic_message: bool = False,
 ):
