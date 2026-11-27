@@ -15,7 +15,7 @@ from astrbot.core.platform.platform_metadata import PlatformMetadata
 async def test_adapter_awakened_mention_still_strips_wake_prefix(monkeypatch):
     """A Discord style "@bot /cmd" must reach command filters as "cmd"."""
     monkeypatch.setattr(
-        "astrbot.core.pipeline.waking_check.stage.star_handlers_registry.get_handlers_by_event_type",
+        "astrbot.core.star.star_handler.star_handlers_registry.get_handlers_by_event_type",
         lambda *_args, **_kwargs: [],
     )
     config = {

@@ -151,9 +151,7 @@ class StarHandlerRegistry(Generic[T]):
         event_type: EventType,
         only_activated=True,
         plugins_name: list[str] | None = None,
-    ) -> list[
-        StarHandlerMetadata[Callable[..., Awaitable[Any] | AsyncGenerator[Any]]]
-    ]: ...
+    ) -> list[StarHandlerMetadata[Any]]: ...
 
     def get_handlers_by_event_type(
         self,
@@ -248,6 +246,7 @@ class EventType(enum.Enum):
     OnPluginLoadedEvent = enum.auto()  # 插件加载完成
     OnPluginUnloadedEvent = enum.auto()  # 插件卸载完成
     OnRawPlatformEvent = enum.auto()  # 收到平台原始事件
+    OnCommandMissEvent = enum.auto()  # 发给 bot 的消息没有命中任何指令或正则
 
 
 H = TypeVar("H", bound=Callable[..., Any])

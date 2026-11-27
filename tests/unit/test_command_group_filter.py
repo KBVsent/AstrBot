@@ -1,14 +1,19 @@
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from astrbot.core.pipeline.waking_check import stage as waking_stage
 from astrbot.core.pipeline.waking_check.stage import WakingCheckStage
+from astrbot.core.star import handler_dispatch
 from astrbot.core.star.filter.command_group import CommandGroupFilter
 from astrbot.core.star.filter.permission import PermissionType, PermissionTypeFilter
 from astrbot.core.star.star import StarMetadata
-from astrbot.core.star.star_handler import EventType, StarHandlerMetadata
+from astrbot.core.star.star_handler import (
+    EventType,
+    StarHandlerMetadata,
+    star_handlers_registry,
+)
 
 
 @pytest.mark.parametrize(
@@ -41,10 +46,10 @@ def test_nested_group_matches_whole_words_only():
 def test_nested_group_without_subcommand_shows_help(message):
     parent = CommandGroupFilter("tool")
     group = CommandGroupFilter("config", parent_group=parent)
-    event = SimpleNamespace(is_at_or_wake_command=True, message_str=message)
+    event = cast(Any, SimpleNamespace(is_at_or_wake_command=True, message_str=message))
 
     with pytest.raises(ValueError, match="参数不足"):
-        group.filter(event, {})
+        group.filter(event, cast(Any, {}))
 
 
 @pytest.mark.asyncio
@@ -74,12 +79,12 @@ async def test_admin_group_only_blocks_its_own_commands(message, blocked, monkey
         ],
     )
     monkeypatch.setattr(
-        waking_stage.star_handlers_registry,
+        star_handlers_registry,
         "get_handlers_by_event_type",
         lambda *_args, **_kwargs: [handler],
     )
     monkeypatch.setattr(
-        waking_stage,
+        handler_dispatch,
         "star_map",
         {module: StarMetadata(name="weather_probe", module_path=module)},
     )
@@ -88,20 +93,26 @@ async def test_admin_group_only_blocks_its_own_commands(message, blocked, monkey
         return handlers
 
     stage = WakingCheckStage()
-    stage.ctx = SimpleNamespace(
-        astrbot_config={
-            "admins_id": ["admin-user"],
-            "wake_prefix": ["/"],
-            "plugin_set": ["*"],
-        }
+    stage.ctx = cast(
+        Any,
+        SimpleNamespace(
+            astrbot_config={
+                "admins_id": ["admin-user"],
+                "wake_prefix": ["/"],
+                "plugin_set": ["*"],
+            }
+        ),
     )
     stage.ignore_bot_self_message = False
     stage.friend_message_needs_wake_prefix = False
     stage.ignore_at_all = False
     stage.disable_builtin_commands = False
     stage.no_permission_reply = True
-    stage.ctx.plugin_manager = SimpleNamespace(
-        context=SimpleNamespace(get_config=lambda **_: stage.ctx.astrbot_config)
+    stage.ctx.plugin_manager = cast(
+        Any,
+        SimpleNamespace(
+            context=SimpleNamespace(get_config=lambda **_: stage.ctx.astrbot_config)
+        ),
     )
     stage._umo_auto_name_recorder = MagicMock()
 

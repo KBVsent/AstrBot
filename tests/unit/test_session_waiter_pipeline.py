@@ -26,6 +26,7 @@ from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.platform_metadata import PlatformMetadata
+from astrbot.core.star.star_handler import star_handlers_registry
 from astrbot.core.utils.session_waiter import (
     USER_SESSIONS,
     DefaultSessionFilter,
@@ -137,7 +138,7 @@ async def test_session_waiter_pipeline(monkeypatch, private, state):
     for module in (waking, processing):
         monkeypatch.setattr(module, "FILTERS", [session_filter, session_filter])
     monkeypatch.setattr(
-        waking.star_handlers_registry, "get_handlers_by_event_type", lambda *a, **kw: []
+        star_handlers_registry, "get_handlers_by_event_type", lambda *a, **kw: []
     )
 
     wake = waking.WakingCheckStage()

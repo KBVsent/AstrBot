@@ -2,9 +2,10 @@ import abc
 import asyncio
 import os
 import re
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from time import time
 from typing import Any
 
@@ -74,6 +75,13 @@ def event_context(event: "AstrMessageEvent") -> Iterator[None]:
             finally:
                 event._execution_active = False
                 current_message_event.reset(event_token)
+
+
+@dataclass(frozen=True)
+class RedispatchRequest:
+    handler_full_name: str
+    args: tuple[str, ...]
+    source: str
 
 
 class AstrMessageEvent(abc.ABC):
@@ -160,6 +168,8 @@ class AstrMessageEvent(abc.ABC):
         """在此次事件中是否有过至少一次发送消息的操作"""
         self.call_llm = False
         """是否在此消息事件中禁止默认的 LLM 请求"""
+        self._redispatch: RedispatchRequest | None = None
+        self._redispatched = False
         self._temporary_local_files: list[str] = []
         """Temporary local files created during this event and safe to delete when it finishes."""
 
@@ -499,6 +509,45 @@ class AstrMessageEvent(abc.ABC):
         if self._result is None:
             return False  # 默认是继续传播
         return self._result.is_stopped()
+
+    def redispatch(
+        self,
+        handler_full_name: str,
+        args: Sequence[str] = (),
+        *,
+        source: str,
+    ) -> None:
+        """Run a command handler on this event after the current handler or hook returns.
+
+        The command's current name and args, joined by spaces, become message_str and pass
+        the same filters as typed input. Only one redispatch per event; stop_event() cancels it.
+
+        Args:
+            handler_full_name: Target handler, as listed by Context.list_commands_for().
+            args: Command arguments; one containing spaces splits like typed input.
+            source: Short tag naming the requester, shown in logs and traces.
+
+        Raises:
+            ValueError: handler_full_name is not a registered command.
+        """
+        # Imported here: the star package imports this module.
+        from astrbot.core.star.filter.command import CommandFilter
+        from astrbot.core.star.star_handler import star_handlers_registry
+
+        handler = star_handlers_registry.get_handler_by_full_name(handler_full_name)
+        if handler is None or not any(
+            isinstance(f, CommandFilter) for f in handler.event_filters
+        ):
+            raise ValueError(f"{handler_full_name} is not a registered command")
+        if self._redispatch is not None or self._redispatched:
+            logger.warning(
+                f"Redispatch to {handler_full_name} from {source} ignored: "
+                "this event already redispatched."
+            )
+            return
+        self._redispatch = RedispatchRequest(
+            handler_full_name, tuple(str(a) for a in args), source
+        )
 
     def should_call_llm(self, call_llm: bool) -> None:
         """是否在此消息事件中禁止默认的 LLM 请求。

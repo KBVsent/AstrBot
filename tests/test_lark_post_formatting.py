@@ -1,10 +1,12 @@
 import json
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
 
+from astrbot.core.agent.message import TextPart
 from astrbot.core.agent_media import append_quoted_content
 from astrbot.core.astr_agent_runtime.main_agent.request import collect_initial_request
 from astrbot.core.message.components import Reply
@@ -14,6 +16,7 @@ from astrbot.core.platform.sources.lark.lark_adapter import LarkPlatformAdapter
 from astrbot.core.provider.entities import ProviderRequest
 from astrbot.core.star.filter.command import CommandFilter
 from astrbot.core.star.filter.command_group import CommandGroupFilter
+from astrbot.core.star.star_handler import star_handlers_registry
 from astrbot.core.utils.quoted_message_parser import extract_quoted_message_text
 
 
@@ -87,22 +90,28 @@ async def waking_stage(monkeypatch):
     """
     stage = waking.WakingCheckStage()
     await stage.initialize(
-        SimpleNamespace(
-            astrbot_config={
-                "admins_id": [],
-                "wake_prefix": ["/"],
-                "platform_settings": {},
-            },
-            astrbot_config_id="test",
-            db_helper=MagicMock(),
+        cast(
+            Any,
+            SimpleNamespace(
+                astrbot_config={
+                    "admins_id": [],
+                    "wake_prefix": ["/"],
+                    "platform_settings": {},
+                },
+                astrbot_config_id="test",
+                db_helper=MagicMock(),
+            ),
         )
     )
-    stage.ctx.plugin_manager = SimpleNamespace(
-        context=SimpleNamespace(get_config=lambda **_: stage.ctx.astrbot_config)
+    stage.ctx.plugin_manager = cast(
+        Any,
+        SimpleNamespace(
+            context=SimpleNamespace(get_config=lambda **_: stage.ctx.astrbot_config)
+        ),
     )
     stage._umo_auto_name_recorder = MagicMock()
     monkeypatch.setattr(
-        waking.star_handlers_registry,
+        star_handlers_registry,
         "get_handlers_by_event_type",
         lambda *args, **kwargs: [],
     )
@@ -176,7 +185,7 @@ async def test_lark_post_preserves_formatting(
         assert type(reply) is Reply
         request = ProviderRequest()
         await append_quoted_content(parsed_event, request, "", MagicMock())
-        assert request.extra_user_content_parts[0].text == (
+        assert cast(TextPart, request.extra_user_content_parts[0]).text == (
             f"<Quoted Message>\n({reply.sender_nickname}): {expected}\n</Quoted Message>"
         )
         # A marker for one reply must not affect another reply on the same event.
@@ -200,6 +209,7 @@ async def test_lark_post_preserves_formatting(
             if platform == "lark" and message_type == "post"
             else expected.strip()
         )
+        assert request is not None
         assert request.prompt == expected_prompt
         third_party_stage = third_party.ThirdPartyAgentSubStage()
         third_party_stage.ctx = MagicMock()
@@ -210,6 +220,7 @@ async def test_lark_post_preserves_formatting(
         monkeypatch.setattr(third_party, "call_event_hook", hook)
         async for _ in third_party_stage.process(parsed_event, provider_prefix):
             pass
+        assert hook.await_args is not None
         assert hook.await_args.args[2].prompt == expected_prompt
 
 

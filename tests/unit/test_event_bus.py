@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import suppress
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -93,7 +94,7 @@ async def test_stop_platform_drains_only_owned_messages(event_bus, monkeypatch):
     foreground = asyncio.create_task(run())
     background = asyncio.create_task(asyncio.Event().wait())
     unrelated = asyncio.create_task(asyncio.Event().wait())
-    registry.register_background_task(owned, background)
+    registry.register_background_task(owned, cast("asyncio.Task[None]", background))
     event_bus._pending_tasks = {foreground: owned, unrelated: other}
     event_bus.event_queue.put_nowait(owned)
     event_bus.event_queue.put_nowait(other)
@@ -335,25 +336,28 @@ async def test_session_isolation_precedes_registration(
         "wake_prefix": ["/"],
         "plugin_set": ["*"],
     }
-    ctx = SimpleNamespace(
-        astrbot_config=config,
-        astrbot_config_id="test-conf-id",
-        plugin_manager=SimpleNamespace(
-            context=SimpleNamespace(
-                get_config=lambda **_: config,
-                astrbot_config_mgr=SimpleNamespace(
-                    _create_message_config=lambda _: (config, frozenset())
-                ),
-            )
+    ctx = cast(
+        Any,
+        SimpleNamespace(
+            astrbot_config=config,
+            astrbot_config_id="test-conf-id",
+            plugin_manager=SimpleNamespace(
+                context=SimpleNamespace(
+                    get_config=lambda **_: config,
+                    astrbot_config_mgr=SimpleNamespace(
+                        _create_message_config=lambda _: (config, frozenset())
+                    ),
+                )
+            ),
+            db_helper=None,
         ),
-        db_helper=None,
     )
     scheduler = PipelineScheduler(ctx)
     waking = WakingCheckStage()
     await waking.initialize(ctx)
     waking._umo_auto_name_recorder = MagicMock()
     monkeypatch.setattr(
-        "astrbot.core.pipeline.waking_check.stage.star_handlers_registry.get_handlers_by_event_type",
+        "astrbot.core.star.star_handler.star_handlers_registry.get_handlers_by_event_type",
         lambda *_args, **_kwargs: [],
     )
     registry = ActiveEventRegistry()
@@ -374,7 +378,7 @@ async def test_session_isolation_precedes_registration(
         if completion == "error":
             raise RuntimeError("pipeline failure")
 
-    scheduler.stages = [waking, SimpleNamespace(process=hold_event)]
+    scheduler.stages = [waking, cast(Any, SimpleNamespace(process=hold_event))]
     bus = EventBus(event_queue, {"test-conf-id": scheduler}, mock_config_manager)
     message = AstrBotMessage()
     message.type = message_type
@@ -453,7 +457,7 @@ class TestEventSubscription:
         }
         event_bus = EventBus(
             event_queue=event_queue,
-            pipeline_scheduler_mapping=pipeline_mapping,
+            pipeline_scheduler_mapping=cast(Any, pipeline_mapping),
             astrbot_config_mgr=mock_config_manager,
         )
 
@@ -498,7 +502,7 @@ class TestEventSubscription:
         }
         event_bus = EventBus(
             event_queue=event_queue,
-            pipeline_scheduler_mapping=pipeline_mapping,
+            pipeline_scheduler_mapping=cast(Any, pipeline_mapping),
             astrbot_config_mgr=mock_config_manager,
         )
 
@@ -535,7 +539,7 @@ class TestEventSubscription:
         pipeline_mapping = {"conf-id": scheduler}
         event_bus = EventBus(
             event_queue=event_queue,
-            pipeline_scheduler_mapping=pipeline_mapping,
+            pipeline_scheduler_mapping=cast(Any, pipeline_mapping),
             astrbot_config_mgr=mock_config_manager,
         )
 
@@ -583,7 +587,7 @@ class TestEventSubscription:
         }
         event_bus = EventBus(
             event_queue=event_queue,
-            pipeline_scheduler_mapping=pipeline_mapping,
+            pipeline_scheduler_mapping=cast(Any, pipeline_mapping),
             astrbot_config_mgr=mock_config_manager,
         )
 
@@ -639,7 +643,7 @@ class TestEventFiltering:
         }
         event_bus = EventBus(
             event_queue=event_queue,
-            pipeline_scheduler_mapping=pipeline_mapping,
+            pipeline_scheduler_mapping=cast(Any, pipeline_mapping),
             astrbot_config_mgr=config_mgr,
         )
 
@@ -686,7 +690,7 @@ class TestEventFiltering:
         pipeline_mapping = {"test-conf-id": scheduler}
         event_bus = EventBus(
             event_queue=event_queue,
-            pipeline_scheduler_mapping=pipeline_mapping,
+            pipeline_scheduler_mapping=cast(Any, pipeline_mapping),
             astrbot_config_mgr=mock_config_manager,
         )
 
@@ -744,7 +748,7 @@ class TestEventFiltering:
         }
         event_bus = EventBus(
             event_queue=event_queue,
-            pipeline_scheduler_mapping=pipeline_mapping,
+            pipeline_scheduler_mapping=cast(Any, pipeline_mapping),
             astrbot_config_mgr=config_mgr,
         )
 
@@ -793,7 +797,7 @@ class TestEventFiltering:
         pipeline_mapping = {"existing-conf": scheduler}
         event_bus = EventBus(
             event_queue=event_queue,
-            pipeline_scheduler_mapping=pipeline_mapping,
+            pipeline_scheduler_mapping=cast(Any, pipeline_mapping),
             astrbot_config_mgr=config_mgr,
         )
 

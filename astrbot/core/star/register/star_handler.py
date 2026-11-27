@@ -139,6 +139,7 @@ def register_custom_filter(custom_type_filter, *args, **kwargs):
     """
     add_to_event_filters = False
     raise_error = True
+    parent_register_commandable: RegisteringCommandable | None = None
 
     # 判断是否是指令组，指令组则添加到指令组的CommandGroupFilter对象中在waking_check的时候一起判断
     if isinstance(custom_type_filter, RegisteringCommandable):
@@ -171,7 +172,7 @@ def register_custom_filter(custom_type_filter, *args, **kwargs):
                 **kwargs,
             )
 
-            if not add_to_event_filters and not isinstance(
+            if parent_register_commandable is not None and not isinstance(
                 awaitable,
                 RegisteringCommandable,
             ):
@@ -445,6 +446,21 @@ def register_on_plugin_error(**kwargs):
 
     def decorator(awaitable):
         _ = get_handler_or_create(awaitable, EventType.OnPluginErrorEvent, **kwargs)
+        return awaitable
+
+    return decorator
+
+
+def register_on_command_miss(**kwargs):
+    """发给 bot 的消息（@、唤醒词、私聊）没有命中任何指令或正则时触发。
+
+    Hook 参数: event
+    hook 中调用 event.redispatch() 可改为执行一条指令；发送消息或 stop_event() 后，
+    后续 hook 不再调用，默认 LLM 回复也不再触发。按钮等回调事件不会触发。
+    """
+
+    def decorator(awaitable):
+        _ = get_handler_or_create(awaitable, EventType.OnCommandMissEvent, **kwargs)
         return awaitable
 
     return decorator

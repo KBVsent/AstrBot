@@ -2,6 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -54,21 +55,27 @@ async def make_stage(db_helper: MagicMock) -> WakingCheckStage:
     """
     stage = WakingCheckStage()
     await stage.initialize(
-        SimpleNamespace(
-            astrbot_config={
-                "admins_id": [],
-                "wake_prefix": ["/"],
-                "plugin_set": ["*"],
-                "platform_settings": {
-                    "friend_message_needs_wake_prefix": True,
+        cast(
+            Any,
+            SimpleNamespace(
+                astrbot_config={
+                    "admins_id": [],
+                    "wake_prefix": ["/"],
+                    "plugin_set": ["*"],
+                    "platform_settings": {
+                        "friend_message_needs_wake_prefix": True,
+                    },
                 },
-            },
-            astrbot_config_id="test-conf-id",
-            db_helper=db_helper,
+                astrbot_config_id="test-conf-id",
+                db_helper=db_helper,
+            ),
         )
     )
-    stage.ctx.plugin_manager = SimpleNamespace(
-        context=SimpleNamespace(get_config=lambda **_: stage.ctx.astrbot_config)
+    stage.ctx.plugin_manager = cast(
+        Any,
+        SimpleNamespace(
+            context=SimpleNamespace(get_config=lambda **_: stage.ctx.astrbot_config)
+        ),
     )
     return stage
 
@@ -81,13 +88,12 @@ async def test_waking_stage_records_only_awakened_events(monkeypatch):
     db_helper.upsert_umo_auto_name = AsyncMock()
     stage = await make_stage(db_helper)
     monkeypatch.setattr(
-        "astrbot.core.pipeline.waking_check.stage.star_handlers_registry.get_handlers_by_event_type",
+        "astrbot.core.star.star_handler.star_handlers_registry.get_handlers_by_event_type",
         lambda *_args, **_kwargs: [],
     )
 
     async def return_handlers(_event, handlers):
         return handlers
-
 
     ignored_event = make_group_event("group-1", "Engineering", "hello")
     await stage.process(ignored_event)
@@ -95,7 +101,9 @@ async def test_waking_stage_records_only_awakened_events(monkeypatch):
 
     awakened_event = make_group_event("group-1", "Engineering")
     await stage.process(awakened_event)
-    writer_task = stage._umo_auto_name_recorder._writer_task
+    writer_task = cast(
+        "asyncio.Task[None] | None", stage._umo_auto_name_recorder._writer_task
+    )
     assert writer_task is not None
     await writer_task
 
@@ -237,7 +245,7 @@ async def test_sender_recording_is_independent_of_group_names():
     recorder = UmoAutoNameRecorder(db_helper, "test-conf-id")
     first = make_group_event("group-1", "Engineering")
     recorder.schedule(first)
-    await recorder._writer_task
+    await cast("asyncio.Task[None]", recorder._writer_task)
 
     second = make_group_event("group-1", "Engineering")
     second.get_sender_id.return_value = "sender-2"
@@ -245,7 +253,7 @@ async def test_sender_recording_is_independent_of_group_names():
     recorder.schedule(second)
     second.get_sender_name.return_value = "Robert"
     recorder.schedule(second)
-    await recorder._writer_task
+    await cast("asyncio.Task[None]", recorder._writer_task)
     db_helper.upsert_umo_auto_name.assert_awaited_once()
     assert db_helper.upsert_umo_sender.await_count == 2
     db_helper.upsert_umo_sender.assert_awaited_with(
@@ -267,10 +275,10 @@ async def test_sender_recording_retries_failure_without_rewriting_group():
     recorder = UmoAutoNameRecorder(db_helper, "test-conf-id")
     event = make_group_event("group-1", "Engineering")
     recorder.schedule(event)
-    await recorder._writer_task
+    await cast("asyncio.Task[None]", recorder._writer_task)
     assert not recorder._sender_cache
     recorder.schedule(event)
-    await recorder._writer_task
+    await cast("asyncio.Task[None]", recorder._writer_task)
     assert db_helper.upsert_umo_sender.await_count == 2
     db_helper.upsert_umo_auto_name.assert_awaited_once()
 
@@ -290,7 +298,7 @@ async def test_sender_cache_is_bounded_and_skips_missing_ids():
             event = make_group_event("group-1", None)
             event.get_sender_id.return_value = sender_id
             recorder.schedule(event)
-        await recorder._writer_task
+        await cast("asyncio.Task[None]", recorder._writer_task)
     assert len(recorder._sender_cache) == 2
     assert db_helper.upsert_umo_sender.await_count == 2
     assert not recorder._sender_pending

@@ -4,11 +4,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from astrbot.core.pipeline.waking_check.stage import (
-    WakingCheckStage,
-    star_handlers_registry,
-)
+from astrbot.core.pipeline.waking_check.stage import WakingCheckStage
 from astrbot.core.star.filter.callback import CallbackFilter
+from astrbot.core.star.star_handler import star_handlers_registry
 
 
 @pytest.mark.asyncio
@@ -29,6 +27,7 @@ async def test_native_callback_only_activates_matching_callback_handlers(monkeyp
     stage.friend_message_needs_wake_prefix = False
     stage.ignore_at_all = False
     stage.disable_builtin_commands = False
+    stage.no_permission_reply = True
     stage._umo_auto_name_recorder = MagicMock()
 
     any_message_filter = MagicMock()

@@ -120,6 +120,8 @@ class StarRequestSubStage:
                     else f"/{command_name} "
                     f"{_command_args(handler, event.get_message_str())}"
                 )
+                if source := event.get_extra("redispatch_source"):
+                    action = f"[{source}] {action}"
                 _log_trigger(event, action, md.name or "")
                 command_stat_recorder.record(
                     timestamp=datetime.now().replace(minute=0, second=0, microsecond=0),

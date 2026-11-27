@@ -23,6 +23,7 @@ from astrbot.core.star.register import register_llm_tool as llm_tool
 from astrbot.core.star.register import register_on_agent_begin as on_agent_begin
 from astrbot.core.star.register import register_on_agent_done as on_agent_done
 from astrbot.core.star.register import register_on_astrbot_loaded as on_astrbot_loaded
+from astrbot.core.star.register import register_on_command_miss as on_command_miss
 from astrbot.core.star.register import (
     register_on_decorating_result as on_decorating_result,
 )
@@ -69,6 +70,7 @@ __all__ = [
     "on_agent_begin",
     "on_agent_done",
     "on_astrbot_loaded",
+    "on_command_miss",
     "on_decorating_result",
     "on_llm_request",
     "on_llm_response",

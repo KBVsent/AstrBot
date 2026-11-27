@@ -4,6 +4,7 @@ import asyncio
 import copy
 import json
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -36,6 +37,7 @@ from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.platform_metadata import PlatformMetadata
 from astrbot.core.provider.entities import LLMResponse
 from astrbot.core.provider.func_tool_manager import FunctionToolManager
+from astrbot.core.star.star_handler import star_handlers_registry
 from astrbot.core.utils import trace as trace_module
 
 
@@ -76,7 +78,7 @@ async def runtime(monkeypatch):
         conversation.user_id = umo
         return conversation
 
-    context = SimpleNamespace(
+    context: Any = SimpleNamespace(
         get_event_queue=lambda: queue,
         get_platform_inst=lambda _: SimpleNamespace(meta=lambda: metadata),
         get_config=lambda **_: config,
@@ -121,7 +123,9 @@ async def runtime(monkeypatch):
 
     async def respond(**kwargs):
         event = current_message_event.get()
-        assert _log_context.get().platform_id == "target"
+        log_context = _log_context.get()
+        assert event is not None and log_context is not None
+        assert log_context.platform_id == "target"
         assert (
             format_trace_id(get_current_span().get_span_context().trace_id)
             == event.trace.trace_id
@@ -146,7 +150,7 @@ async def runtime(monkeypatch):
                 yield LLMResponse(role="assistant", completion_text=text, is_chunk=True)
         yield response
 
-    provider = SimpleNamespace(
+    provider: Any = SimpleNamespace(
         provider_config={"id": "offline", "modalities": ["text"]},
         get_model=lambda: "offline",
         meta=lambda: SimpleNamespace(type="test"),
@@ -167,8 +171,9 @@ async def runtime(monkeypatch):
             provider=provider,
             request=prepared.request,
             run_context=ContextWrapper(
-                context=SimpleNamespace(
-                    event=event, send_to_user=True, _output_turn=None
+                context=cast(
+                    Any,
+                    SimpleNamespace(event=event, send_to_user=True, _output_turn=None),
                 )
             ),
             tool_executor=MagicMock(),
@@ -177,6 +182,9 @@ async def runtime(monkeypatch):
         )
         return MainAgentBuildResult(runner, prepared.request, provider)
 
+    # Plugin modules imported by other tests register handlers globally at import.
+    monkeypatch.setattr(star_handlers_registry, "star_handlers_map", {})
+    monkeypatch.setattr(star_handlers_registry, "_handlers", [])
     monkeypatch.setattr(native_builder, "build_main_agent", build)
     monkeypatch.setattr(native_session, "record_agent_stats", AsyncMock())
     monkeypatch.setitem(trace_module.astrbot_config, "trace_enable", True)
@@ -187,17 +195,20 @@ async def runtime(monkeypatch):
     )
     monkeypatch.setattr(trace_module, "_get_log_broker", lambda: None)
     native = AstrAgentRuntime(context, agent_configs=MagicMock(), subagents=MagicMock())
-    runtimes = {"astrbot": native}
+    runtimes: dict[str, Any] = {"astrbot": native}
     scheduler = PipelineScheduler(
         PipelineContext(
-            config, SimpleNamespace(context=context), "profile", agent_runtimes=runtimes
+            cast(Any, config),
+            cast(Any, SimpleNamespace(context=context)),
+            "profile",
+            agent_runtimes=runtimes,
         )
     )
     await scheduler.initialize()
     bus = EventBus(
         queue,
         {"profile": scheduler},
-        SimpleNamespace(get_conf_info=lambda _: {"id": "profile"}),
+        cast(Any, SimpleNamespace(get_conf_info=lambda _: {"id": "profile"})),
     )
     dispatcher = asyncio.create_task(bus.dispatch())
 
@@ -209,9 +220,10 @@ async def runtime(monkeypatch):
     control.native = native
     control.context, control.conversation = context, conversation
     control.bus, control.scheduler, control.drain = bus, scheduler, drain
-    control.agent_stage = next(
+    process_stage: Any = next(
         s for s in scheduler.stages if type(s).__name__ == "ProcessStage"
-    ).agent_sub_stage.agent_sub_stage
+    )
+    control.agent_stage = process_stage.agent_sub_stage.agent_sub_stage
     yield control
     dispatcher.cancel()
     pending = [dispatcher, *bus._pending_tasks]

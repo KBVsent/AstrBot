@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -19,6 +20,7 @@ from astrbot.core.config.default import (
     CONFIG_METADATA_3,
     DEFAULT_CONFIG,
 )
+from astrbot.core.db.po import Conversation
 from astrbot.core.event_bus import UNIQUE_SESSION_ID_BUILDERS, EventBus
 from astrbot.core.message.components import Plain
 from astrbot.core.pipeline.waking_check import stage as waking
@@ -27,7 +29,7 @@ from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.platform_metadata import PlatformMetadata
 from astrbot.core.star import base as star_base
-from astrbot.core.star import star_handler
+from astrbot.core.star import handler_dispatch, star_handler
 from astrbot.core.star.filter.permission import (
     COMMAND_PERMISSION_TYPES,
     PermissionTypeFilter,
@@ -170,8 +172,8 @@ async def test_restart_permissions_follow_pipeline_isolation(
     original_permission = permission.permission_type
     registry = StarHandlerRegistry()
     registry.append(handler)
-    monkeypatch.setattr(waking, "star_handlers_registry", registry)
-    for target in (waking, star_handler):
+    monkeypatch.setattr(handler_dispatch, "star_handlers_registry", registry)
+    for target in (handler_dispatch, star_handler):
         monkeypatch.setattr(
             target,
             "star_map",
@@ -194,14 +196,22 @@ async def test_restart_permissions_follow_pipeline_isolation(
         if profile not in profiles or profiles[profile].ctx.astrbot_config != config:
             stage = waking.WakingCheckStage()
             await stage.initialize(
-                SimpleNamespace(
-                    astrbot_config=config,
-                    astrbot_config_id=profile,
-                    db_helper=MagicMock(),
+                cast(
+                    Any,
+                    SimpleNamespace(
+                        astrbot_config=config,
+                        astrbot_config_id=profile,
+                        db_helper=MagicMock(),
+                    ),
                 )
             )
-            stage.ctx.plugin_manager = SimpleNamespace(
-                context=SimpleNamespace(get_config=lambda stage=stage, **_: stage.ctx.astrbot_config)
+            stage.ctx.plugin_manager = cast(
+                Any,
+                SimpleNamespace(
+                    context=SimpleNamespace(
+                        get_config=lambda stage=stage, **_: stage.ctx.astrbot_config
+                    )
+                ),
             )
             stage._umo_auto_name_recorder = MagicMock()
             profiles[profile] = stage
@@ -224,7 +234,7 @@ async def test_restart_permissions_follow_pipeline_isolation(
         config_manager = MagicMock()
         config_manager.get_conf_info.return_value = {"id": profile}
         scheduler = SimpleNamespace(ctx=stage.ctx, execute=stage.process)
-        bus = EventBus(queue, {profile: scheduler}, config_manager)
+        bus = EventBus(queue, {profile: cast(Any, scheduler)}, config_manager)
         with pytest.raises(asyncio.CancelledError):
             await bus.dispatch()
         await asyncio.gather(*bus._pending_tasks)
@@ -375,10 +385,15 @@ async def test_new_preserves_history_and_late_writes(restart, temp_db, monkeypat
         umo, "qq", content=history, persona_id="persona"
     )
     await restart.plugin.new_conv(restart.event)
-    new_id = await manager.get_curr_conversation_id(umo)
+    new_id = cast(str, await manager.get_curr_conversation_id(umo))
     assert new_id != old_id
-    assert json.loads((await manager.get_conversation(umo, old_id)).history) == history
-    new = await manager.get_conversation(umo, new_id)
+    assert (
+        json.loads(
+            cast(Conversation, await manager.get_conversation(umo, old_id)).history
+        )
+        == history
+    )
+    new = cast(Conversation, await manager.get_conversation(umo, new_id))
     assert json.loads(new.history) == []
     assert new.persona_id == "persona"
     restored = conversation_mgr.ConversationManager(temp_db)
@@ -387,7 +402,12 @@ async def test_new_preserves_history_and_late_writes(restart, temp_db, monkeypat
     await manager.update_conversation(
         umo, old_id, history + [{"role": "assistant", "content": "Late reply"}]
     )
-    assert json.loads((await manager.get_conversation(umo, new_id)).history) == []
+    assert (
+        json.loads(
+            cast(Conversation, await manager.get_conversation(umo, new_id)).history
+        )
+        == []
+    )
     assert await manager.get_curr_conversation_id(umo) == new_id
 
 
@@ -480,7 +500,7 @@ async def test_external_new_creates_local_conversation_and_keeps_old_record(
 
     await restart.plugin.new_conv(restart.event)
 
-    new_id = await manager.get_curr_conversation_id(umo)
+    new_id = cast(str, await manager.get_curr_conversation_id(umo))
     assert new_id != old_id
     remove.assert_awaited_once_with(
         scope="umo",

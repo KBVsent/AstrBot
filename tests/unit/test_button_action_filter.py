@@ -1,16 +1,15 @@
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from astrbot.api.event import filter
 from astrbot.core.message.components import ButtonInteraction
-from astrbot.core.pipeline.waking_check.stage import (
-    WakingCheckStage,
-    star_handlers_registry,
-)
+from astrbot.core.pipeline.waking_check.stage import WakingCheckStage
 from astrbot.core.platform import button_interaction
 from astrbot.core.star.filter.button_action import ButtonActionFilter
+from astrbot.core.star.star_handler import star_handlers_registry
 
 
 def test_button_action_filter_matches_action():
@@ -23,10 +22,10 @@ def test_button_action_filter_matches_action():
         def get_button_interaction(self):
             return interaction
 
-    event = Event()
-    assert ButtonActionFilter().filter(event, {})
-    assert ButtonActionFilter("approve").filter(event, {})
-    assert not ButtonActionFilter("reject").filter(event, {})
+    event = cast(Any, Event())
+    assert ButtonActionFilter().filter(event, cast(Any, {}))
+    assert ButtonActionFilter("approve").filter(event, cast(Any, {}))
+    assert not ButtonActionFilter("reject").filter(event, cast(Any, {}))
 
 
 def test_public_button_action_decorator_registers_filter():
@@ -66,21 +65,27 @@ async def test_expired_button_notifies_before_any_plugin_filter(monkeypatch):
 @pytest.mark.asyncio
 async def test_button_click_only_activates_button_handlers(monkeypatch):
     stage = WakingCheckStage()
-    stage.ctx = SimpleNamespace(
-        astrbot_config={
-            "admins_id": [],
-            "wake_prefix": [],
-            "plugin_set": ["*"],
-        }
+    stage.ctx = cast(
+        Any,
+        SimpleNamespace(
+            astrbot_config={
+                "admins_id": [],
+                "wake_prefix": [],
+                "plugin_set": ["*"],
+            }
+        ),
     )
-    stage.unique_session = False
+    cast(Any, stage).unique_session = False
     stage.ignore_bot_self_message = False
     stage.friend_message_needs_wake_prefix = False
     stage.ignore_at_all = False
     stage.disable_builtin_commands = False
     stage.no_permission_reply = True
-    stage.ctx.plugin_manager = SimpleNamespace(
-        context=SimpleNamespace(get_config=lambda **_: stage.ctx.astrbot_config)
+    stage.ctx.plugin_manager = cast(
+        Any,
+        SimpleNamespace(
+            context=SimpleNamespace(get_config=lambda **_: stage.ctx.astrbot_config)
+        ),
     )
     stage._umo_auto_name_recorder = MagicMock()
 
@@ -104,7 +109,6 @@ async def test_button_click_only_activates_button_handlers(monkeypatch):
 
     async def return_handlers(_event, handlers):
         return handlers
-
 
     interaction = ButtonInteraction(
         action_id="approve",

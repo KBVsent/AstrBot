@@ -1,20 +1,36 @@
 from __future__ import annotations
 
+import inspect
+import types
+import typing
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
 from astrbot.api import sp
 from astrbot.core import db_helper, logger
+from astrbot.core.config import AstrBotConfig
 from astrbot.core.db.po import CommandConfig
-from astrbot.core.star.filter.command import CommandFilter
+from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot.core.star.filter.command import CommandFilter, GreedyStr
 from astrbot.core.star.filter.command_group import CommandGroupFilter
 from astrbot.core.star.filter.permission import (
     COMMAND_PERMISSION_TYPES,
     PermissionTypeFilter,
 )
+from astrbot.core.star.handler_dispatch import message_handlers, sender_may_run
 from astrbot.core.star.star import star_map
 from astrbot.core.star.star_handler import StarHandlerMetadata, star_handlers_registry
+
+
+@dataclass
+class CommandParam:
+    name: str
+    type_name: str
+    required: bool
+    default: Any = None
+    greedy: bool = False
+    """Takes the rest of the arguments as one string."""
 
 
 @dataclass
@@ -46,6 +62,7 @@ class CommandDescriptor:
     config: CommandConfig | None = None
     has_conflict: bool = False
     sub_commands: list[CommandDescriptor] = field(default_factory=list)
+    params: list[CommandParam] = field(default_factory=list)
 
 
 async def sync_command_configs() -> None:
@@ -226,6 +243,34 @@ async def list_commands() -> list[dict[str, Any]]:
     return result
 
 
+def list_commands_for(
+    event: AstrMessageEvent,
+    effective_config: AstrBotConfig,
+    disable_builtin_commands: bool,
+) -> list[CommandDescriptor]:
+    """Commands the event's sender can run in its session: the targets event.redispatch() accepts.
+
+    The WebUI-only fields config, has_conflict and sub_commands are left empty.
+    """
+    commands = []
+    handlers = message_handlers(event, effective_config, disable_builtin_commands)
+    for handler in handlers:
+        try:
+            desc = _build_descriptor(handler)
+        except Exception as e:
+            logger.warning(
+                f"Failed to parse command handler {handler.handler_full_name}; "
+                f"skipping the command: {e!s}"
+            )
+            continue
+        if desc is None or desc.is_group:
+            continue
+        if not sender_may_run(event, handler, handlers, effective_config):
+            continue
+        commands.append(desc)
+    return commands
+
+
 async def list_command_conflicts() -> list[dict[str, Any]]:
     """列出所有冲突的指令组。"""
     descriptors = _collect_descriptors(include_sub_commands=False)
@@ -343,8 +388,32 @@ def _build_descriptor(handler: StarHandlerMetadata) -> CommandDescriptor | None:
         is_group=isinstance(filter_ref, CommandGroupFilter),
         is_sub_command=is_sub_command,
         reserved=plugin_meta.reserved if plugin_meta else False,
+        params=_command_params(filter_ref)
+        if isinstance(filter_ref, CommandFilter)
+        else [],
     )
     return descriptor
+
+
+def _command_params(command_filter: CommandFilter) -> list[CommandParam]:
+    """Read handler_params with the rules of CommandFilter.validate_and_convert_params."""
+    params = []
+    for name, value in command_filter.handler_params.items():
+        if value is GreedyStr:
+            params.append(CommandParam(name, "str", required=False, greedy=True))
+        elif value is inspect.Parameter.empty:
+            params.append(CommandParam(name, "any", required=True))
+        elif isinstance(value, type):
+            params.append(CommandParam(name, value.__name__, required=True))
+        elif (
+            isinstance(value, types.UnionType)
+            or typing.get_origin(value) is typing.Union
+        ):
+            params.append(CommandParam(name, str(value), required=True))
+        else:
+            type_name = "any" if value is None else type(value).__name__
+            params.append(CommandParam(name, type_name, required=False, default=value))
+    return params
 
 
 def _build_descriptor_by_full_name(full_name: str) -> CommandDescriptor | None:

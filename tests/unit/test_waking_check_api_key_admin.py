@@ -1,12 +1,11 @@
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
 
-from astrbot.core.pipeline.waking_check.stage import (
-    WakingCheckStage,
-    star_handlers_registry,
-)
+from astrbot.core.pipeline.waking_check.stage import WakingCheckStage
+from astrbot.core.star.star_handler import star_handlers_registry
 
 
 @pytest.mark.asyncio
@@ -25,20 +24,26 @@ async def test_waking_check_enforces_api_key_admin_authorization(
 ):
     """Only explicitly authorized API requests may assume a configured admin ID."""
     stage = WakingCheckStage()
-    stage.ctx = SimpleNamespace(
-        astrbot_config={
-            "admins_id": ["admin-user"],
-            "wake_prefix": [],
-            "plugin_set": ["*"],
-        }
+    stage.ctx = cast(
+        Any,
+        SimpleNamespace(
+            astrbot_config={
+                "admins_id": ["admin-user"],
+                "wake_prefix": [],
+                "plugin_set": ["*"],
+            }
+        ),
     )
     stage.ignore_bot_self_message = False
     stage.friend_message_needs_wake_prefix = False
     stage.ignore_at_all = False
     stage.disable_builtin_commands = False
     stage.no_permission_reply = True
-    stage.ctx.plugin_manager = SimpleNamespace(
-        context=SimpleNamespace(get_config=lambda **_: stage.ctx.astrbot_config)
+    stage.ctx.plugin_manager = cast(
+        Any,
+        SimpleNamespace(
+            context=SimpleNamespace(get_config=lambda **_: stage.ctx.astrbot_config)
+        ),
     )
     stage._umo_auto_name_recorder = MagicMock()
 
@@ -60,7 +65,6 @@ async def test_waking_check_enforces_api_key_admin_authorization(
 
     async def return_handlers(_event, handlers):
         return handlers
-
 
     await stage.process(event)
 

@@ -60,6 +60,7 @@ logger = logging.getLogger("astrbot")
 if TYPE_CHECKING:
     from astrbot.core.agent.runtime import AgentRuntime
     from astrbot.core.cron.manager import CronJobManager
+    from astrbot.core.star.command_management import CommandDescriptor
     from astrbot.core.star.star_manager import PluginManager
     from astrbot.core.utils.t2i.renderer import HtmlRenderer
 
@@ -662,6 +663,15 @@ class Context:
         if prov and not isinstance(prov, STTProvider):
             raise ValueError("返回的 Provider 不是 STTProvider 类型")
         return prov
+
+    def list_commands_for(self, event: AstrMessageEvent) -> list[CommandDescriptor]:
+        """Commands the sender can run in this session; pass handler_full_name to event.redispatch()."""
+        from .command_management import list_commands_for
+
+        config = self.get_config(umo=event.unified_msg_origin)
+        return list_commands_for(
+            event, config, config.get("disable_builtin_commands", False)
+        )
 
     def get_config(self, umo: str | None = None) -> AstrBotConfig:
         """Read the default profile or a session's effective configuration.

@@ -81,6 +81,7 @@ async def call_event_hook(
     hook_type: EventType,
     *args,
     context_observer: T.Callable[[str], None] | None = None,
+    until: T.Callable[[], bool] | None = None,
     **kwargs,
 ) -> bool:
     """Invoke plugin hooks and record changes to this execution's working context.
@@ -90,6 +91,7 @@ async def call_event_hook(
         hook_type: Hook to dispatch.
         *args: Positional arguments passed to plugin handlers.
         context_observer: Host callback observing working history before and after hooks.
+        until: Stop calling later handlers once this returns True.
         **kwargs: Keyword arguments passed to plugin handlers.
 
     Returns:
@@ -162,6 +164,8 @@ async def call_event_hook(
                     f"{plugin_name} - {handler.handler_name} stopped event propagation.",
                 )
                 return True
+            if until is not None and until():
+                break
 
         return event.is_stopped()
 

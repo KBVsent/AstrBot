@@ -2,7 +2,7 @@ from collections.abc import AsyncGenerator
 
 from astrbot import logger
 from astrbot.core.message.components import At, AtAll, ButtonInteraction, Reply
-from astrbot.core.message.message_event_result import MessageChain, MessageEventResult
+from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.button_interaction import (
@@ -13,9 +13,12 @@ from astrbot.core.platform.button_interaction import (
 from astrbot.core.star.filter.button_action import ButtonActionFilter
 from astrbot.core.star.filter.callback import CallbackFilter
 from astrbot.core.star.filter.command_group import CommandGroupFilter
-from astrbot.core.star.filter.permission import PermissionTypeFilter
-from astrbot.core.star.star import star_map
-from astrbot.core.star.star_handler import EventType, star_handlers_registry
+from astrbot.core.star.handler_dispatch import (
+    HandlerVerdict,
+    check_handler,
+    is_trigger_handler,
+    message_handlers,
+)
 from astrbot.core.utils.session_waiter import FILTERS, USER_SESSIONS
 
 from ..context import PipelineContext
@@ -211,13 +214,10 @@ class WakingCheckStage(Stage):
             event.plugins_name = enabled_plugins_name
         logger.debug(f"enabled_plugins_name: {enabled_plugins_name}")
 
-        for handler in star_handlers_registry.get_handlers_by_event_type(
-            EventType.AdapterMessageEvent,
-            plugins_name=event.plugins_name,
+        command_matched = False
+        for handler in message_handlers(
+            event, effective_config, self.disable_builtin_commands
         ):
-            plugin = star_map.get(handler.handler_module_path)
-            if plugin and not plugin.reserved and plugin.name in disabled_plugins:
-                continue
             if event.is_button_interaction() and not any(
                 isinstance(handler_filter, ButtonActionFilter)
                 for handler_filter in handler.event_filters
@@ -228,80 +228,32 @@ class WakingCheckStage(Stage):
                 for handler_filter in handler.event_filters
             ):
                 continue
-            if (
-                self.disable_builtin_commands
-                and handler.handler_module_path
-                == "astrbot.builtin_stars.builtin_commands.main"
-            ):
+
+            verdict, params = await check_handler(
+                event, handler, effective_config, self.no_permission_reply
+            )
+            if verdict is HandlerVerdict.DENIED:
+                if event.is_wake:
+                    self._umo_auto_name_recorder.schedule(event)
+                return
+            if verdict is not HandlerVerdict.PASSED:
                 continue
 
-            # filter 需满足 AND 逻辑关系
-            passed = True
-            permission_not_pass = False
-            permission_filter_raise_error = False
-            if len(handler.event_filters) == 0:
-                continue
+            is_wake = True
+            event.is_wake = True
 
-            for filter in handler.event_filters:
-                try:
-                    if isinstance(filter, PermissionTypeFilter):
-                        if not filter.filter(event, effective_config):
-                            permission_not_pass = True
-                            permission_filter_raise_error = filter.raise_error
-                    else:
-                        if not filter.filter(event, effective_config):
-                            passed = False
-                            break
-                except Exception as e:
-                    await event.send(
-                        MessageEventResult()
-                        .message(
-                            f"插件 {star_map[handler.handler_module_path].name}: {e}",
-                        )
-                        .use_markdown(False),
-                    )
-                    event.stop_event()
-                    passed = False
-                    break
-            if passed:
-                if permission_not_pass:
-                    if not permission_filter_raise_error:
-                        # 跳过
-                        continue
-                    if self.no_permission_reply:
-                        await event.send(
-                            MessageChain().message(
-                                f"您(ID: {event.get_sender_id()})的权限不足以使用此指令。通过 /sid 获取 ID 并请管理员添加。",
-                            ),
-                        )
-                    logger.info(
-                        f"User ID {event.get_sender_id()} lacks permission to trigger "
-                        f"{star_map[handler.handler_module_path].name}.",
-                    )
-                    event.stop_event()
-                    if event.is_wake:
-                        self._umo_auto_name_recorder.schedule(event)
-                    return
-
-                is_wake = True
-                event.is_wake = True
-
-                is_group_cmd_handler = any(
-                    isinstance(f, CommandGroupFilter) for f in handler.event_filters
-                )
-                if not is_group_cmd_handler:
-                    activated_handlers.append(handler)
-                    if "parsed_params" in event.get_extra(default={}):
-                        handlers_parsed_params[handler.handler_full_name] = (
-                            event.get_extra("parsed_params")
-                        )
-
-            event._extras.pop("parsed_params", None)
-
-        # 根据会话配置过滤插件处理器
+            is_group_cmd_handler = any(
+                isinstance(f, CommandGroupFilter) for f in handler.event_filters
+            )
+            if not is_group_cmd_handler:
+                command_matched = command_matched or is_trigger_handler(handler)
+                activated_handlers.append(handler)
+                if params is not None:
+                    handlers_parsed_params[handler.handler_full_name] = params
 
         event.set_extra("activated_handlers", activated_handlers)
         event.set_extra("handlers_parsed_params", handlers_parsed_params)
+        event.set_extra("command_matched", command_matched)
 
         # Admit follow-up input without invoking callbacks before access checks.
         if not is_wake:
