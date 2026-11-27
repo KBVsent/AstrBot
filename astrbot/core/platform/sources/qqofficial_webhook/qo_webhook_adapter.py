@@ -107,9 +107,7 @@ class botClient(Client):
     async def on_interaction_create(
         self, interaction: botpy.interaction.Interaction
     ) -> None:
-        abm = await asyncio.to_thread(
-            QQOfficialPlatformAdapter._parse_interaction_to_abm, interaction
-        )
+        abm = await QQOfficialPlatformAdapter._parse_interaction(interaction)
         if abm is None:
             logger.warning(
                 f"[QQOfficial] 无法识别的 interaction chat_type: {interaction.chat_type}"

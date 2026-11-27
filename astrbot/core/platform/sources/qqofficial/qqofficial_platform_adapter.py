@@ -312,9 +312,7 @@ class botClient(Client):
     async def on_interaction_create(
         self, interaction: botpy.interaction.Interaction
     ) -> None:
-        abm = await asyncio.to_thread(
-            QQOfficialPlatformAdapter._parse_interaction_to_abm, interaction
-        )
+        abm = await QQOfficialPlatformAdapter._parse_interaction(interaction)
         if abm is None:
             logger.warning(
                 f"[QQOfficial] 无法识别的 interaction chat_type: {interaction.chat_type}"
@@ -1214,6 +1212,22 @@ class QQOfficialPlatformAdapter(Platform):
         return abm
 
     @staticmethod
+    def _interaction_button_data(interaction: botpy.interaction.Interaction) -> str:
+        resolved = interaction.data.resolved if interaction.data else None
+        return str(getattr(resolved, "button_data", None) or "")
+
+    @staticmethod
+    async def _parse_interaction(
+        interaction: botpy.interaction.Interaction,
+    ) -> AstrBotMessage | None:
+        """只有通用按钮要查 SQLite 注册表，只有它们离开事件循环。"""
+        parse = QQOfficialPlatformAdapter._parse_interaction_to_abm
+        button_data = QQOfficialPlatformAdapter._interaction_button_data(interaction)
+        if button_data.startswith(BUTTON_CALLBACK_PREFIX):
+            return await asyncio.to_thread(parse, interaction)
+        return parse(interaction)
+
+    @staticmethod
     def _parse_interaction_to_abm(
         interaction: botpy.interaction.Interaction,
     ) -> AstrBotMessage | None:
@@ -1233,7 +1247,7 @@ class QQOfficialPlatformAdapter(Platform):
 
         resolved = interaction.data.resolved if interaction.data else None
         button_id = getattr(resolved, "button_id", None) if resolved else None
-        button_data = str(getattr(resolved, "button_data", None) or "")
+        button_data = QQOfficialPlatformAdapter._interaction_button_data(interaction)
         if button_data.startswith(BUTTON_CALLBACK_PREFIX):
             # 通用按钮的点击：过期提示由 WakingCheckStage 发，这里只负责还原
             try:
