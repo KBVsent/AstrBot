@@ -4,10 +4,17 @@ import logging
 
 import pytest
 
+from astrbot.core import logger
 from astrbot.core.config.default import VERSION
 from astrbot.core.dashboard_assets import resolve_dashboard_dist
 
 WARNING_FRAGMENT = "does not declare a version matching core"
+
+
+@pytest.fixture(autouse=True)
+def _capture_astrbot_logger(monkeypatch, caplog):
+    # AstrBot disables propagation, so attach pytest's handler directly.
+    monkeypatch.setattr(logger, "handlers", [*logger.handlers, caplog.handler])
 
 
 def _make_dist(root, version: str | None) -> str:
