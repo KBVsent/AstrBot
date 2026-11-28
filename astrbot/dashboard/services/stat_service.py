@@ -36,6 +36,7 @@ from astrbot.core.desktop_runtime import (
     is_desktop_managed_backend,
     is_desktop_session_auth_enabled,
 )
+from astrbot.core.star.star import star_registry
 from astrbot.core.umo_alias import build_umo_alias_map, serialize_umo_alias
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path, get_astrbot_path
 from astrbot.core.utils.auth_password import (
@@ -486,11 +487,8 @@ class StatService:
             if "daily_usage" in requested:
                 result["daily_usage"] = await self._get_daily_usage()
 
-            if requested & {"process", "system"}:
-                memory = psutil.virtual_memory()
-                uptime_seconds = max(
-                    0, int(time.time()) - self.core_lifecycle.start_time
-                )
+            memory = psutil.virtual_memory()
+            uptime_seconds = max(0, int(time.time()) - self.core_lifecycle.start_time)
 
             if "process" in requested:
                 process = psutil.Process()
@@ -662,8 +660,12 @@ class StatService:
             )
             total_by_provider: dict[str, int] = defaultdict(int)
             total_by_umo: dict[str, int] = defaultdict(int)
+            total_by_plugin: dict[str, int] = defaultdict(int)
+            calls_by_plugin: dict[str, int] = defaultdict(int)
             total_by_bucket: dict[int, int] = defaultdict(int)
             by_model: dict[str, int] = defaultdict(int)
+            range_input_tokens = 0
+            range_cached_tokens = 0
             range_total_tokens = 0
             range_total_output_tokens = 0
             range_total_calls = 0
@@ -690,9 +692,17 @@ class StatService:
                 bucket_ts = int(bucket_local.timestamp() * 1000)
                 trend_by_provider[provider_id][bucket_ts] += token_total
                 total_by_provider[provider_id] += token_total
-                total_by_umo[record.umo or "unknown"] += token_total
+                # The ranking links to conversations, which plugin calls never write.
+                if record.umo and not record.plugin_name:
+                    total_by_umo[record.umo] += token_total
+                total_by_plugin[record.plugin_name or ""] += token_total
+                calls_by_plugin[record.plugin_name or ""] += 1
                 total_by_bucket[bucket_ts] += token_total
                 by_model[provider_model] += token_total
+                range_input_tokens += (
+                    record.token_input_other + record.token_input_cached
+                )
+                range_cached_tokens += record.token_input_cached
                 range_total_tokens += token_total
                 range_total_calls += 1
                 if record.status != "error":
@@ -760,6 +770,25 @@ class StatService:
                     reverse=True,
                 )
             ]
+            plugin_display_names = {
+                meta.name: meta.display_name or meta.name
+                for meta in star_registry
+                if meta.name
+            }
+            # An empty plugin_name stands for the message pipeline and core features.
+            range_by_plugin_data = [
+                {
+                    "plugin_name": name,
+                    "display_name": plugin_display_names.get(name, name),
+                    "tokens": tokens,
+                    "calls": calls_by_plugin[name],
+                }
+                for name, tokens in sorted(
+                    total_by_plugin.items(),
+                    key=lambda item: (item[1], calls_by_plugin[item[0]]),
+                    reverse=True,
+                )
+            ]
             platform_type_by_id = {"webchat": "webchat"}
             for platform_config in self.config.get("platform", []):
                 platform_id = platform_config.get("id")
@@ -815,8 +844,14 @@ class StatService:
                 "range_success_rate": (
                     range_success_calls / range_total_calls if range_total_calls else 0
                 ),
+                "range_cache_hit_rate": (
+                    range_cached_tokens / range_input_tokens
+                    if range_input_tokens
+                    else None
+                ),
                 "range_by_provider": range_by_provider_data,
                 "range_by_umo": range_by_umo_data,
+                "range_by_plugin": range_by_plugin_data,
                 "today_total_tokens": today_total_tokens,
                 "today_total_calls": today_total_calls,
                 "today_by_model": today_by_model_data,

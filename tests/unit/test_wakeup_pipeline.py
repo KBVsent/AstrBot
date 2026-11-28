@@ -16,7 +16,6 @@ from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.runtime import AgentSessionRef
 from astrbot.core.agent_wakeup import wake_main_agent
 from astrbot.core.astr_agent_runtime import AstrAgentRuntime
-from astrbot.core.astr_agent_runtime import session as native_session
 from astrbot.core.astr_agent_runtime.main_agent import MainAgentBuildResult
 from astrbot.core.astr_agent_runtime.main_agent import builder as native_builder
 from astrbot.core.astr_agent_runtime.main_agent.request import prepare_request
@@ -186,7 +185,6 @@ async def runtime(monkeypatch):
     monkeypatch.setattr(star_handlers_registry, "star_handlers_map", {})
     monkeypatch.setattr(star_handlers_registry, "_handlers", [])
     monkeypatch.setattr(native_builder, "build_main_agent", build)
-    monkeypatch.setattr(native_session, "record_agent_stats", AsyncMock())
     monkeypatch.setitem(trace_module.astrbot_config, "trace_enable", True)
     monkeypatch.setattr(
         trace_module,

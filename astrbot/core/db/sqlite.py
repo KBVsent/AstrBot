@@ -183,6 +183,7 @@ class SQLiteDatabase(BaseDatabase):
             await self._ensure_platform_message_history_event_columns(conn)
             await self._ensure_chatui_project_workspace_columns(conn)
             await self._ensure_command_stats_schema(conn)
+            await self._ensure_provider_stats_plugin_column(conn)
             # The table-level unique constraint already provides an index for UMO
             # lookups. Older schemas also created this redundant explicit index.
             await conn.execute(text("DROP INDEX IF EXISTS ix_umo_aliases_umo"))
@@ -208,6 +209,13 @@ class SQLiteDatabase(BaseDatabase):
         if "sort_order" not in columns:
             await conn.execute(
                 text("ALTER TABLE personas ADD COLUMN sort_order INTEGER DEFAULT 0")
+            )
+
+    async def _ensure_provider_stats_plugin_column(self, conn) -> None:
+        result = await conn.execute(text("PRAGMA table_info(provider_stats)"))
+        if "plugin_name" not in {row[1] for row in result.fetchall()}:
+            await conn.execute(
+                text("ALTER TABLE provider_stats ADD COLUMN plugin_name VARCHAR")
             )
 
     async def _ensure_persona_skills_column(self, conn) -> None:
@@ -839,49 +847,11 @@ class SQLiteDatabase(BaseDatabase):
                 "top_groups": top_groups,
             }
 
-    async def insert_provider_stat(
-        self,
-        *,
-        umo: str,
-        provider_id: str,
-        provider_model: str | None = None,
-        conversation_id: str | None = None,
-        status: str = "completed",
-        stats: dict | None = None,
-        agent_type: str = "internal",
-    ) -> ProviderStat:
-        """Insert a provider stat record for a single agent response."""
-        stats = stats or {}
-        token_usage = stats.get("token_usage", {})
-
-        token_input_other = int(token_usage.get("input_other", 0) or 0)
-        token_input_cached = int(token_usage.get("input_cached", 0) or 0)
-        token_output = int(token_usage.get("output", 0) or 0)
-
-        start_time = float(stats.get("start_time", 0.0) or 0.0)
-        end_time = float(stats.get("end_time", 0.0) or 0.0)
-        time_to_first_token = float(stats.get("time_to_first_token", 0.0) or 0.0)
-
+    async def insert_provider_stat(self, stat: ProviderStat) -> None:
         async with self.get_db() as session:
             session: AsyncSession
             async with session.begin():
-                record = ProviderStat(
-                    agent_type=agent_type,
-                    status=status,
-                    umo=umo,
-                    conversation_id=conversation_id,
-                    provider_id=provider_id,
-                    provider_model=provider_model,
-                    token_input_other=token_input_other,
-                    token_input_cached=token_input_cached,
-                    token_output=token_output,
-                    start_time=start_time,
-                    end_time=end_time,
-                    time_to_first_token=time_to_first_token,
-                )
-                session.add(record)
-                await session.flush()
-                return record
+                session.add(stat)
 
     # ====
     # Conversation Management

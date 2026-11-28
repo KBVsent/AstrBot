@@ -130,7 +130,7 @@ class SessionActivityStat(SQLModel, table=True):
 
 
 class ProviderStat(TimestampMixin, SQLModel, table=True):
-    """Per-response provider stats for internal agent runs."""
+    """One chat provider call, whether made by the message pipeline or a plugin."""
 
     __tablename__: str = "provider_stats"
 
@@ -145,6 +145,8 @@ class ProviderStat(TimestampMixin, SQLModel, table=True):
     conversation_id: str | None = Field(default=None, index=True)
     provider_id: str = Field(nullable=False, index=True)
     provider_model: str | None = Field(default=None, index=True)
+    plugin_name: str | None = None
+    """Plugin that made the call; None for the message pipeline and core features."""
     token_input_other: int = Field(default=0, nullable=False)
     token_input_cached: int = Field(default=0, nullable=False)
     token_output: int = Field(default=0, nullable=False)

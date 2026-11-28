@@ -1,65 +1,108 @@
+"""Each chat provider call writes one ProviderStat, attributed to the calling plugin."""
+
+import asyncio
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
-from sqlmodel import select
 
-from astrbot.core.agent.response import AgentStats
-from astrbot.core.astr_agent_runtime import history as native_history
-from astrbot.core.db.po import ProviderStat
-from astrbot.core.provider.entities import ProviderRequest, TokenUsage
+from astrbot.core.platform.astr_message_event import current_message_event
+from astrbot.core.provider import manager as provider_manager
+from astrbot.core.provider.entities import LLMResponse, TokenUsage
+from astrbot.core.star.star import StarMetadata, star_map
+
+
+class FakeProvider:
+    provider_config = {"id": "provider-1"}
+
+    def get_model(self) -> str:
+        return "model-a"
+
+    async def text_chat(self, **kwargs) -> LLMResponse:
+        if kwargs.get("fail"):
+            raise RuntimeError("boom")
+        return LLMResponse("assistant", completion_text="hi", usage=TokenUsage(3, 4, 5))
+
+    async def text_chat_stream(self, **kwargs):
+        await asyncio.sleep(0.01)
+        yield LLMResponse("assistant", completion_text="h", is_chunk=True)
+        yield LLMResponse("assistant", completion_text="hi", usage=TokenUsage(1, 2, 3))
+
+
+class FakeDB:
+    def __init__(self) -> None:
+        self.rows = []
+
+    async def insert_provider_stat(self, stat) -> None:
+        self.rows.append(stat)
+
+
+async def _recorded(provider: FakeProvider, db: FakeDB, call):
+    provider_manager._record_calls(provider, db)  # type: ignore[arg-type]
+    try:
+        return await call()
+    finally:
+        await asyncio.gather(*provider_manager._pending_stat_writes)
 
 
 @pytest.mark.asyncio
-async def test_record_internal_agent_stats_persists_provider_stat(
-    temp_db,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    monkeypatch.setattr(native_history, "db_helper", temp_db)
+async def test_plugin_call_is_recorded_with_usage_and_session(monkeypatch):
+    monkeypatch.setitem(star_map, "data.plugins.demo.main", StarMetadata(name="demo"))
+    plugin_module: dict[str, Any] = {"__name__": "data.plugins.demo.agents"}
+    exec(
+        "async def ask(provider):\n"
+        "    return await provider.text_chat(conversation_id='conv-1')\n",
+        plugin_module,
+    )
+    provider, db = FakeProvider(), FakeDB()
+    token = current_message_event.set(
+        SimpleNamespace(unified_msg_origin="qq:GroupMessage:1")  # type: ignore[arg-type]
+    )
+    try:
+        await _recorded(provider, db, lambda: plugin_module["ask"](provider))
+    finally:
+        current_message_event.reset(token)
 
-    event = SimpleNamespace(unified_msg_origin="webchat:FriendMessage:session-42")
-    req = ProviderRequest(
-        conversation=SimpleNamespace(cid="conv-123"),
+    [stat] = db.rows
+    assert stat.plugin_name == "demo"
+    assert stat.umo == "qq:GroupMessage:1"
+    assert stat.conversation_id == "conv-1"
+    assert (stat.provider_id, stat.provider_model) == ("provider-1", "model-a")
+    assert (stat.token_input_other, stat.token_input_cached, stat.token_output) == (
+        3,
+        4,
+        5,
     )
-    stats = AgentStats(
-        token_usage=TokenUsage(input_other=11, input_cached=3, output=7),
-        start_time=100.0,
-        end_time=108.5,
-        time_to_first_token=0.6,
-    )
-    provider = SimpleNamespace(
-        provider_config={"id": "provider-1"},
-        meta=lambda: SimpleNamespace(id="provider-1", type="openai"),
-        get_model=lambda: "gpt-4.1",
-    )
-    agent_runner = SimpleNamespace(
-        provider=provider,
-        stats=stats,
-        was_aborted=lambda: False,
-    )
-    final_resp = SimpleNamespace(role="assistant")
+    assert stat.status == "completed"
 
-    await native_history.record_agent_stats(
-        event,
-        req,
-        agent_runner,
-        final_resp,
+
+@pytest.mark.asyncio
+async def test_stream_call_records_final_usage_and_first_token_latency():
+    provider, db = FakeProvider(), FakeDB()
+
+    async def consume():
+        return [r async for r in provider.text_chat_stream()]
+
+    await _recorded(provider, db, consume)
+
+    [stat] = db.rows
+    assert stat.plugin_name is None
+    assert stat.umo == ""
+    assert (stat.token_input_other, stat.token_input_cached, stat.token_output) == (
+        1,
+        2,
+        3,
     )
+    assert stat.time_to_first_token >= 0.01
+    assert stat.status == "completed"
 
-    async with temp_db.get_db() as session:
-        result = await session.execute(select(ProviderStat))
-        records = result.scalars().all()
 
-    assert len(records) == 1
-    record = records[0]
-    assert record.agent_type == "internal"
-    assert record.status == "completed"
-    assert record.umo == "webchat:FriendMessage:session-42"
-    assert record.conversation_id == "conv-123"
-    assert record.provider_id == "provider-1"
-    assert record.provider_model == "gpt-4.1"
-    assert record.token_input_other == 11
-    assert record.token_input_cached == 3
-    assert record.token_output == 7
-    assert record.start_time == 100.0
-    assert record.end_time == 108.5
-    assert record.time_to_first_token == 0.6
+@pytest.mark.asyncio
+async def test_failed_call_is_recorded_as_error():
+    provider, db = FakeProvider(), FakeDB()
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await _recorded(provider, db, lambda: provider.text_chat(fail=True))
+
+    [stat] = db.rows
+    assert stat.status == "error"

@@ -309,6 +309,10 @@
                   <span>{{ t('modelTotal.successRate') }}</span>
                   <strong>{{ rangeSuccessRateLabel }}</strong>
                 </div>
+                <div class="token-meta-item">
+                  <span>{{ t('modelTotal.cacheHitRate') }}</span>
+                  <strong>{{ rangeCacheHitRateLabel }}</strong>
+                </div>
               </div>
             </section>
 
@@ -335,6 +339,29 @@
             </section>
           </section>
         </div>
+
+        <section class="stat-card provider-list-card stat-card--spaced">
+          <div class="card-head compact">
+            <div>
+              <div class="section-title">{{ t('pluginRanking.title', { range: rangeLabel }) }}</div>
+              <div class="section-subtitle">{{ t('pluginRanking.subtitle') }}</div>
+            </div>
+          </div>
+          <div v-if="rangePluginRanking.length" class="provider-list">
+            <div
+              v-for="item in rangePluginRanking"
+              :key="item.plugin_name"
+              class="provider-row command-row"
+            >
+              <span class="command-name" :title="item.plugin_name || undefined">
+                {{ item.plugin_name ? item.display_name : t('pluginRanking.core') }}
+              </span>
+              <span class="command-plugin">{{ formatNumber(item.calls) }} {{ t('commandRanking.times') }}</span>
+              <strong class="command-count">{{ formatNumber(item.tokens) }}</strong>
+            </div>
+          </div>
+          <div v-else class="empty-state">{{ t('empty.modelCalls', { range: rangeLabel }) }}</div>
+        </section>
 
         <section class="stat-card provider-list-card">
           <div class="card-head compact">
@@ -533,6 +560,14 @@ interface UmoRankingItem {
   tokens: number
 }
 
+interface PluginRankingItem {
+  // Empty for calls made by the message pipeline and core features
+  plugin_name: string
+  display_name: string
+  tokens: number
+  calls: number
+}
+
 interface ProviderTokenStatsResponse {
   trend: {
     series: ProviderTrendItem[]
@@ -544,8 +579,10 @@ interface ProviderTokenStatsResponse {
   range_avg_duration_ms: number
   range_avg_tpm: number
   range_success_rate: number
+  range_cache_hit_rate: number | null
   range_by_provider: ProviderRankingItem[]
   range_by_umo: UmoRankingItem[]
+  range_by_plugin: PluginRankingItem[]
   today_total_tokens: number
   today_total_calls: number
   today_by_provider: ProviderRankingItem[]
@@ -847,6 +884,13 @@ const providerTrendSeries = computed<ChartSeries>(() =>
 )
 
 const rangeProviderRanking = computed(() => providerStats.value?.range_by_provider ?? [])
+
+const rangePluginRanking = computed(() => providerStats.value?.range_by_plugin ?? [])
+
+const rangeCacheHitRateLabel = computed(() => {
+  const rate = providerStats.value?.range_cache_hit_rate
+  return rate == null ? '—' : `${(rate * 100).toFixed(1)}%`
+})
 
 const rangeUmoRanking = computed(() =>
   (providerStats.value?.range_by_umo ?? []).slice(0, 10).map((item) => ({
@@ -1259,6 +1303,10 @@ onBeforeUnmount(() => {
 .panel-grid--spaced {
   margin-top: 20px;
   grid-template-columns: 1fr 1fr;
+}
+
+.stat-card--spaced {
+  margin-bottom: 20px;
 }
 
 .panel-grid > *,

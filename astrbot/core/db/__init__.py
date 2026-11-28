@@ -241,18 +241,8 @@ class BaseDatabase(abc.ABC):
         ...
 
     @abc.abstractmethod
-    async def insert_provider_stat(
-        self,
-        *,
-        umo: str,
-        provider_id: str,
-        provider_model: str | None = None,
-        conversation_id: str | None = None,
-        status: str = "completed",
-        stats: dict | None = None,
-        agent_type: str = "internal",
-    ) -> ProviderStat:
-        """Insert a per-response provider stat record."""
+    async def insert_provider_stat(self, stat: ProviderStat) -> None:
+        """Insert the record of one chat provider call."""
         ...
 
     @abc.abstractmethod

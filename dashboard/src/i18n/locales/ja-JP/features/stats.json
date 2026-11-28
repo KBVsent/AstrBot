@@ -74,10 +74,16 @@
     "avgTtft": "最初のトークンまでの平均時間（TTFT）",
     "avgDuration": "平均応答時間",
     "avgTpm": "平均出力速度（TPM）",
-    "successRate": "呼び出し成功率"
+    "successRate": "呼び出し成功率",
+    "cacheHitRate": "平均キャッシュヒット率"
   },
   "modelRanking": {
     "title": "モデル使用量ランキング"
+  },
+  "pluginRanking": {
+    "title": "{range}の呼び出し元別モデル使用量",
+    "subtitle": "呼び出したプラグインごとに集計、トークン使用量順",
+    "core": "AstrBot 本体"
   },
   "sessionRanking": {
     "title": "{range}のセッション別モデル使用量上位 10 件",

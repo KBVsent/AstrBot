@@ -1,8 +1,12 @@
 import asyncio
 import copy
+import functools
 import os
+import sys
+import time
 import traceback
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
+from contextlib import aclosing
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from deprecated import deprecated
@@ -10,10 +14,12 @@ from deprecated import deprecated
 from astrbot.core import astrbot_config, logger, sp
 from astrbot.core.astrbot_config_mgr import AstrBotConfigManager
 from astrbot.core.db import BaseDatabase
+from astrbot.core.db.po import ProviderStat
+from astrbot.core.platform.astr_message_event import current_message_event
 from astrbot.core.session_overrides import PROVIDER_PATHS, update_overrides
 from astrbot.core.utils.error_redaction import safe_error
 
-from .entities import ProviderType
+from .entities import LLMResponse, ProviderType, TokenUsage
 from .provider import (
     DecisionProvider,
     EmbeddingProvider,
@@ -32,6 +38,113 @@ if TYPE_CHECKING:
 @runtime_checkable
 class HasInitialize(Protocol):
     async def initialize(self) -> None: ...
+
+
+_pending_stat_writes: set[asyncio.Task] = set()
+
+
+def _calling_plugin() -> str | None:
+    """Name of the innermost plugin on the caller's await chain.
+
+    Walking frames instead of tagging dispatch also covers tasks a plugin starts on
+    its own; a call routed through a fresh core task is attributed to no plugin.
+    """
+    # astrbot.core.star imports this module
+    from astrbot.core.star.star import star_map
+
+    frame = sys._getframe(1)
+    while frame is not None:
+        module = frame.f_globals.get("__name__", "")
+        if module.startswith(("data.plugins.", "astrbot.builtin_stars.")):
+            package = ".".join(module.split(".")[:3]) + "."
+            for main, meta in star_map.items():
+                if main.startswith(package):
+                    return meta.name
+        frame = frame.f_back
+    return None
+
+
+def _settle_stat_write(task: asyncio.Task) -> None:
+    _pending_stat_writes.discard(task)
+    if not task.cancelled() and (error := task.exception()):
+        logger.warning(safe_error("Failed to record provider call: ", error))
+
+
+def _record_calls(provider: Provider, db: BaseDatabase) -> None:
+    """Shadow the instance's chat methods so that each call writes one ProviderStat.
+
+    Instance attributes catch every holder of the provider, while a subclass
+    calling super().text_chat() bypasses them and is not counted twice.
+    """
+    text_chat = provider.text_chat
+    text_chat_stream = provider.text_chat_stream
+
+    def begin(kwargs: dict) -> ProviderStat:
+        event = current_message_event.get()
+        return ProviderStat(
+            umo=getattr(event, "unified_msg_origin", None) or "",
+            conversation_id=kwargs.get("conversation_id"),
+            provider_id=provider.provider_config.get("id", ""),
+            provider_model=kwargs.get("model") or provider.get_model(),
+            plugin_name=_calling_plugin(),
+            start_time=time.time(),
+        )
+
+    def finish(stat: ProviderStat, status: str, usage: TokenUsage | None) -> None:
+        stat.status = status
+        stat.end_time = time.time()
+        if usage is not None:
+            stat.token_input_other = usage.input_other
+            stat.token_input_cached = usage.input_cached
+            stat.token_output = usage.output
+        # Writing in the background keeps a locked database off the reply path.
+        try:
+            task = asyncio.get_running_loop().create_task(db.insert_provider_stat(stat))
+        except RuntimeError:
+            return
+        _pending_stat_writes.add(task)
+        task.add_done_callback(_settle_stat_write)
+
+    @functools.wraps(text_chat)
+    async def recorded_text_chat(*args, **kwargs) -> LLMResponse:
+        stat = begin(kwargs)
+        status, usage = "error", None
+        try:
+            response = await text_chat(*args, **kwargs)
+            status = "error" if response.role == "err" else "completed"
+            usage = response.usage
+            return response
+        except asyncio.CancelledError:
+            status = "aborted"
+            raise
+        finally:
+            finish(stat, status, usage)
+
+    @functools.wraps(text_chat_stream)
+    async def recorded_text_chat_stream(
+        *args, **kwargs
+    ) -> AsyncGenerator[LLMResponse, None]:
+        stat = begin(kwargs)
+        status, usage = "aborted", None
+        try:
+            async with aclosing(text_chat_stream(*args, **kwargs)) as stream:
+                async for response in stream:
+                    if not stat.time_to_first_token:
+                        stat.time_to_first_token = time.time() - stat.start_time
+                    usage = response.usage or usage
+                    if not response.is_chunk:
+                        status = "error" if response.role == "err" else "completed"
+                    yield response
+            if status == "aborted":
+                status = "completed"
+        except Exception:
+            status = "error"
+            raise
+        finally:
+            finish(stat, status, usage)
+
+    provider.text_chat = recorded_text_chat
+    provider.text_chat_stream = recorded_text_chat_stream
 
 
 class ProviderManager:
@@ -268,7 +381,7 @@ class ProviderManager:
                 if agent_runner.get("runtime") == "astrbot"
                 else None
             )
-            provider = self.inst_map.get(provider_id)
+            provider = self.inst_map.get(provider_id) if provider_id else None
             if not provider:
                 provider = self.provider_insts[0] if self.provider_insts else None
         elif provider_type == ProviderType.SPEECH_TO_TEXT:
@@ -818,6 +931,7 @@ class ProviderManager:
 
                     if isinstance(inst, HasInitialize):
                         await inst.initialize()
+                    _record_calls(inst, self.db_helper)
 
                     self.provider_insts.append(inst)
                     if self.default_chat_provider_id == provider_config["id"]:

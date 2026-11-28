@@ -163,6 +163,8 @@ Select `Data & Logs` in the left sidebar to switch between `Statistics`, `Conver
 
 The `Statistics` tab summarizes platform instances, messages, model calls, tokens, and uptime. It also shows message trends, platform message rankings, model-call trends, model usage rankings, and conversation model usage rankings. Use the range selector at the top to view 1 day, 3 days, or 1 week.
 
+Model calls are recorded per chat provider request, including calls that plugins make through APIs such as `llm_generate`. `Model Usage by Source` lists calls and tokens for each plugin that made them; calls from the message pipeline and built-in features are grouped as "AstrBot built-in". Plugin calls leave no conversation record, so the conversation model usage ranking leaves them out. The average cache hit rate is the share of input tokens served from cache; providers that do not report cached tokens count as misses.
+
 ### Conversations
 
 Use the `Conversations` tab to find and manage saved conversation records:

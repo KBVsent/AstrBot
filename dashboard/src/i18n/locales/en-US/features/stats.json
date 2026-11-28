@@ -102,10 +102,16 @@
     "avgTtft": "Average TTFT",
     "avgDuration": "Average Response Time",
     "avgTpm": "Average Output TPM",
-    "successRate": "Success Rate"
+    "successRate": "Success Rate",
+    "cacheHitRate": "Average Cache Hit Rate"
   },
   "modelRanking": {
     "title": "Model Usage Ranking"
+  },
+  "pluginRanking": {
+    "title": "{range} Model Usage by Source",
+    "subtitle": "Grouped by the plugin that made the call, sorted by tokens",
+    "core": "AstrBot built-in"
   },
   "sessionRanking": {
     "title": "{range} Session Model Usage Top 10",
