@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
+from astrbot.core import logger
 from astrbot.core.config.default import CONFIG_METADATA_2
 from astrbot.core.provider.decision import DecisionService
 from astrbot.core.provider.entities import (
@@ -27,6 +28,12 @@ from astrbot.core.provider.sources.openai_decision_source import (
 from astrbot.dashboard.services.config_service import validate_config
 
 ENDPOINT = "https://api.openai.test/v1/decisions"
+
+
+@pytest.fixture(autouse=True)
+def _capture_astrbot_logger(monkeypatch, caplog):
+    # AstrBot disables propagation, so attach pytest's handler directly.
+    monkeypatch.setattr(logger, "handlers", [*logger.handlers, caplog.handler])
 
 
 def _provider(handler, **overrides) -> OpenAIDecisionProvider:
@@ -74,7 +81,9 @@ def _manager() -> ProviderManager:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("criteria_type", [dict, MappingProxyType])
-async def test_mixed_questions_share_one_request_and_match_answers_by_name(criteria_type):
+async def test_mixed_questions_share_one_request_and_match_answers_by_name(
+    criteria_type,
+):
     requests = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1046,7 +1055,9 @@ async def test_failure_logs_omit_urls_and_exception_content(failure, caplog):
             raise httpx.ReadTimeout(secret)
         if failure == "json":
             return httpx.Response(200, content=secret.encode())
-        return httpx.Response(503, json={"error": {"message": secret, "code": secret, "type": secret}})
+        return httpx.Response(
+            503, json={"error": {"message": secret, "code": secret, "type": secret}}
+        )
 
     provider = _provider(
         handler,
@@ -1096,7 +1107,9 @@ async def test_score_matches_probability_weighted_levels(distribution, score, ac
     provider = _provider(
         lambda request: httpx.Response(
             200,
-            json=_decision(_score(score=score, probabilities=list(reversed(probabilities)))),
+            json=_decision(
+                _score(score=score, probabilities=list(reversed(probabilities)))
+            ),
         )
     )
     try:

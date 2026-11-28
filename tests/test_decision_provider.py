@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
+from astrbot.core import logger
 from astrbot.core.config.default import CONFIG_METADATA_2
 from astrbot.core.provider.decision import DecisionService
 from astrbot.core.provider.entities import (
@@ -21,6 +22,12 @@ from astrbot.core.provider.provider import DecisionProvider, Provider
 from astrbot.core.provider.sources.system_one_decision_source import (
     SystemOneDecisionProvider,
 )
+
+
+@pytest.fixture(autouse=True)
+def _capture_astrbot_logger(monkeypatch, caplog):
+    # AstrBot disables propagation, so attach pytest's handler directly.
+    monkeypatch.setattr(logger, "handlers", [*logger.handlers, caplog.handler])
 
 
 def _provider(handler, **overrides) -> SystemOneDecisionProvider:
@@ -449,9 +456,7 @@ async def test_decision_service_maps_choice_ids_and_applies_threshold():
                     confidence=0.8,
                 )
             },
-            {
-                "answer": DecisionBooleanAnswer(probability=0.6)
-            },
+            {"answer": DecisionBooleanAnswer(probability=0.6)},
         ]
     )
     manager = MagicMock()
