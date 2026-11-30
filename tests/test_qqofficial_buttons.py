@@ -470,6 +470,78 @@ async def test_qq_send_fallback_removes_reply_references() -> None:
     assert "msg_id" not in sent_payloads[1]
 
 
+@pytest.mark.asyncio
+async def test_qq_content_violation_retries_without_markdown_images() -> None:
+    event = _make_group_event()
+    sent_payloads = []
+
+    async def send(payload):
+        sent_payloads.append(payload)
+        if "](" in payload["markdown"]["content"]:
+            raise botpy.errors.ServerError("消息内容违规")
+        return {"ok": True}
+
+    cover = "![图片Holder #20px#20px](https://example.com/000695.png)"
+    result = await event._send_with_markdown_fallback(
+        send_func=send,
+        payload={
+            "markdown": {
+                "content": f"候选：\n{cover} 695：TRUST\n{cover} 11726：Trust"
+            },
+            "msg_type": 2,
+            "msg_id": "source-message-1",
+        },
+        plain_text="候选",
+    )
+
+    assert result == {"ok": True}
+    assert len(sent_payloads) == 2
+    assert sent_payloads[1]["markdown"]["content"] == "候选：\n695：TRUST\n11726：Trust"
+    assert sent_payloads[1]["msg_id"] == "source-message-1"
+
+
+@pytest.mark.asyncio
+async def test_qq_content_violation_after_active_send_retries_without_images() -> None:
+    event = _make_group_event()
+    sent_payloads = []
+
+    async def send(payload):
+        sent_payloads.append(payload)
+        if "msg_id" in payload:
+            raise botpy.errors.ServerError("invalid msg_id")
+        if "](" in payload["markdown"]["content"]:
+            raise botpy.errors.ServerError("消息内容违规")
+        return {"ok": True}
+
+    result = await event._send_with_markdown_fallback(
+        send_func=send,
+        payload={
+            "markdown": {"content": "候选：\n![图](https://example.com/a.png) 695"},
+            "msg_type": 2,
+            "msg_id": "expired-message",
+        },
+        plain_text="候选",
+    )
+
+    assert result == {"ok": True}
+    assert len(sent_payloads) == 3
+    assert sent_payloads[2]["markdown"]["content"] == "候选：\n695"
+
+
+@pytest.mark.asyncio
+async def test_qq_c2c_content_violation_is_not_retried() -> None:
+    event = _make_group_event()
+    request = AsyncMock(side_effect=botpy.errors.ServerError("消息内容违规"))
+    cast(Any, event.bot.api)._http = SimpleNamespace(request=request)
+
+    with pytest.raises(botpy.errors.ServerError):
+        await event.post_c2c_message(
+            openid="user-1", msg_type=2, markdown={"content": "x"}
+        )
+
+    assert request.await_count == 1
+
+
 def test_qq_interaction_is_normalized_to_portable_component() -> None:
     abm = _parse(_make_interaction())
 

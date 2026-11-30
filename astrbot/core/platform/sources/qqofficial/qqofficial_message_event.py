@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import random
+import re
 import time
 from collections import OrderedDict
 from pathlib import Path
@@ -25,6 +26,7 @@ from botpy.types.message import MarkdownPayload, Media, Reference
 from tenacity import (
     before_sleep_log,
     retry,
+    retry_if_exception,
     retry_if_exception_type,
     stop_after_attempt,
     wait_exponential,
@@ -198,6 +200,10 @@ def _qqofficial_retry(max_attempts: int = 5, *, log_retries: bool = True):
                 asyncio.TimeoutError,
                 APIReturnNoneError,
             )
+        )
+        # 内容违规是确定的拒收，交给 _send_with_markdown_fallback 去图重发
+        & retry_if_exception(
+            lambda e: QQOfficialMessageEvent.CONTENT_VIOLATION_ERROR not in str(e)
         ),
         stop=stop_after_attempt(max_attempts),
         wait=wait_exponential(multiplier=2, min=2, max=30),
@@ -226,6 +232,9 @@ class _UserInfoRoute(Route):
 
 class QQOfficialMessageEvent(AstrMessageEvent):
     MARKDOWN_NOT_ALLOWED_ERROR = "不允许发送原生 markdown"
+    CONTENT_VIOLATION_ERROR = "消息内容违规"
+    # QQ 的图片尺寸写在 alt 里：![图 #20px#20px](url)
+    MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)[ \t]?")
     KEYBOARD_MAX_ROWS = 5
     KEYBOARD_MAX_BUTTONS_PER_ROW = 5
     KEYBOARD_LABEL_MAX_CHARS = 10
@@ -1258,6 +1267,11 @@ class QQOfficialMessageEvent(AstrMessageEvent):
         try:
             return await send_func(payload)
         except _QQOFFICIAL_SEND_API_ERRORS as err:
+            if QQOfficialMessageEvent.CONTENT_VIOLATION_ERROR in str(err):
+                return await QQOfficialMessageEvent._resend_without_markdown_images(
+                    send_func, payload, err
+                )
+
             logger.info("[QQOfficial] 回复消息失败: %s, 尝试使用主动发送接口。", err)
             if payload.get("msg_id") or payload.get("event_id"):
                 fallback_payload = payload.copy()
@@ -1268,6 +1282,12 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                     logger.info("[QQOfficial] 使用主动发送接口发送成功。")
                     return ret
                 except _QQOFFICIAL_SEND_API_ERRORS as fallback_err:
+                    if QQOfficialMessageEvent.CONTENT_VIOLATION_ERROR in str(
+                        fallback_err
+                    ):
+                        return await QQOfficialMessageEvent._resend_without_markdown_images(
+                            send_func, fallback_payload, fallback_err
+                        )
                     err = fallback_err
                     payload = fallback_payload
 
@@ -1316,6 +1336,32 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                 if fallback_content and not fallback_content.endswith("\n"):
                     fallback_payload["content"] = fallback_content + "\n"
             return await send_func(fallback_payload)
+
+    @staticmethod
+    async def _resend_without_markdown_images(send_func, payload: dict, err: Exception):
+        """去掉 markdown 图片重发一次；没有可去的图片时抛出 err。"""
+        retry_payload = QQOfficialMessageEvent._without_markdown_images(payload)
+        if retry_payload is None:
+            raise err
+        logger.warning("[QQOfficial] 消息内容违规，去掉 markdown 图片后重试一次。")
+        return await send_func(retry_payload)
+
+    @staticmethod
+    def _without_markdown_images(payload: dict) -> dict | None:
+        """去掉 markdown 正文里的图片；没有图片或去掉后正文为空时返回 None。"""
+        markdown_payload = payload.get("markdown")
+        if not isinstance(markdown_payload, dict):
+            return None
+        content = cast(str, markdown_payload.get("content") or "")
+        stripped = QQOfficialMessageEvent.MARKDOWN_IMAGE_RE.sub("", content)
+        if stripped == content or not stripped.strip():
+            return None
+        retry_payload = payload.copy()
+        retry_payload["markdown"] = {**markdown_payload, "content": stripped}
+        # 同一 msg_id 下 msg_seq 重复会被去重
+        if "msg_seq" in retry_payload:
+            retry_payload["msg_seq"] = random.randint(1, 10000)
+        return retry_payload
 
     async def upload_group_and_c2c_image(
         self,
