@@ -11,6 +11,7 @@ reused/mutated that object. Fix: _append_stream_delta copies Plain text.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import botpy.message
@@ -43,15 +44,18 @@ def _extract_send_text(kwargs: dict) -> str:
 
 def _make_group_event() -> QQOfficialMessageEvent:
     raw = botpy.message.GroupMessage(
-        api=None,
+        api=cast(Any, None),
         event_id="event-1",
-        data={
-            "id": "msg-1",
-            "author": {"member_openid": "member-1"},
-            "group_openid": "group-1",
-            "content": "ping",
-            "timestamp": "0",
-        },
+        data=cast(
+            Any,
+            {
+                "id": "msg-1",
+                "author": {"member_openid": "member-1"},
+                "group_openid": "group-1",
+                "content": "ping",
+                "timestamp": "0",
+            },
+        ),
     )
     abm = AstrBotMessage()
     abm.message_id = "msg-1"
@@ -76,14 +80,17 @@ def _make_group_event() -> QQOfficialMessageEvent:
 
 def _make_c2c_event() -> QQOfficialMessageEvent:
     raw = botpy.message.C2CMessage(
-        api=None,
+        api=cast(Any, None),
         event_id="event-1",
-        data={
-            "id": "msg-1",
-            "author": {"user_openid": "user-1"},
-            "content": "ping",
-            "timestamp": "0",
-        },
+        data=cast(
+            Any,
+            {
+                "id": "msg-1",
+                "author": {"user_openid": "user-1"},
+                "content": "ping",
+                "timestamp": "0",
+            },
+        ),
     )
     abm = AstrBotMessage()
     abm.message_id = "msg-1"
@@ -116,6 +123,7 @@ def test_append_stream_delta_copies_plain_and_survives_source_mutation() -> None
     shared.chain[0].text = "罕"
     event._append_stream_delta(shared)
 
+    assert event.send_buffer is not None
     texts = [c.text for c in event.send_buffer.chain if isinstance(c, Plain)]
     assert texts == ["不", "稀", "罕"]
     assert "".join(texts) == "不稀罕"
@@ -358,7 +366,7 @@ async def test_group_stream_sends_once_after_all_deltas() -> None:
 @pytest.mark.asyncio
 async def test_c2c_stream_closes_when_tail_is_empty_plain() -> None:
     """#10069 review: 结尾只剩空 Plain("") 的 buffer 也被视为空，照样补
-    state=10 收尾帧；否则 _post_send_one 拒掉空文本，流照样被超时回滚。"""
+    state=10 收尾帧；否则发送规划丢掉空文本，流照样被超时回滚。"""
     event = _make_c2c_event()
     frames: list[tuple[int | None, str]] = []
 

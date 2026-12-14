@@ -1,4 +1,4 @@
-"""将 Image 组件转换为 QQ markdown 图片语法的工具。
+"""将图片转换为 QQ markdown 图片语法的工具。
 
 QQ markdown 支持 `![alt #WIDTHpx #HEIGHTpx](public_url)` 语法内嵌图片，
 开放平台会下载转存。这样图片就可以与 keyboard 共存于同一条 msg_type=2 消息。
@@ -17,23 +17,22 @@ from astrbot.core.utils.imagehost import LocalBackend, upload_image
 
 
 async def image_to_markdown_fragment(
-    image: Image,
+    path: str,
     chain: list[str] | None = None,
     local_image_hosts: Mapping[str, LocalBackend] | None = None,
 ) -> str | None:
-    """将 Image 组件转成 markdown 图片片段。
+    """将本地图片转成 markdown 图片片段。
 
     Args:
-        image: 待转换的图片组件。
+        path: 已解析到本地的图片路径。
         chain: 图床后端 id 的有序优先级（对应全局 image_host 的 id）。
         local_image_hosts: 适配器自带的图床后端，见 _image_host.image_host_backends。
             chain 为空时只用它；它也为空（频道、频道私信）时才按全局 image_host 的顺序走。
 
     Returns:
         形如 "\n![img #WIDTHpx #HEIGHTpx](url)\n" 的字符串；
-        若文件服务不可用或尺寸读取失败，返回 None（调用方应回退到 msg_type=7）。
+        若文件服务不可用或尺寸读取失败，返回 None（调用方应回退到原生图片）。
     """
-    path = await image.convert_to_file_path()
     # 机器人自身的富媒体上传只依赖机器人凭证，确定可用；全局后端（默认的 chatglm）
     # 免凭证不代表能用，所以没配优先链时不拿它们做默认
     if not chain and local_image_hosts:
@@ -41,30 +40,29 @@ async def image_to_markdown_fragment(
     url = await upload_image(path, chain, local_image_hosts)
     if url is None:
         try:
-            url = await image.register_to_file_service()
+            url = await Image.fromFileSystem(path).register_to_file_service()
         except Exception as e:
             logger.warning(f"[QQOfficial] 注册图片到文件服务失败，无法转 markdown: {e}")
             return None
 
-    width, height = await _read_image_size(image)
+    width, height = _read_image_size(path)
     if width is None or height is None:
         logger.warning(
             "[QQOfficial] 读取图片尺寸失败；不附尺寸的 markdown 图片在 QQ 客户端无法渲染，"
-            "回退到 msg_type=7 富媒体路径。"
+            "回退到原生图片。"
         )
         return None
 
     return f"\n![img #{width}px #{height}px]({url})\n"
 
 
-async def _read_image_size(image: Image) -> tuple[int | None, int | None]:
+def _read_image_size(path: str) -> tuple[int | None, int | None]:
     try:
         from PIL import Image as PILImage  # noqa: PLC0415
     except ImportError:
         return None, None
 
     try:
-        path = await image.convert_to_file_path()
         with PILImage.open(path) as im:
             return im.width, im.height
     except Exception as e:

@@ -1,6 +1,5 @@
 import pytest
 
-from astrbot.api.event import MessageChain
 from astrbot.api.message_components import Record
 from astrbot.core.platform.sources.lark import lark_adapter
 from astrbot.core.platform.sources.lark.lark_adapter import LarkPlatformAdapter
@@ -132,11 +131,12 @@ async def test_qqofficial_audio_attachment_uses_media_resolver(monkeypatch):
 async def test_qqofficial_send_record_resolves_to_tencent_silk(monkeypatch):
     _patch_resolver(monkeypatch, qqofficial_message_event)
 
-    parsed = await QQOfficialMessageEvent._parse_to_qqofficial(
-        MessageChain([Record(file="voice.amr", url="https://example.test/voice.amr")])
+    media = await QQOfficialMessageEvent._native_media(
+        Record(file="voice.amr", url="https://example.test/voice.amr")
     )
 
-    assert parsed[3] == WAV_PATH
+    assert media is not None
+    assert media.source == WAV_PATH
     assert FakeMediaResolver.calls == [
         (
             "https://example.test/voice.amr",

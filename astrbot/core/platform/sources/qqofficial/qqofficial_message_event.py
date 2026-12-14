@@ -8,6 +8,9 @@ import random
 import re
 import time
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import quote
@@ -225,6 +228,51 @@ _QQOFFICIAL_SEND_API_ERRORS = (
 )
 
 
+@dataclass
+class _Text:
+    """一段正文：md 给 markdown（艾特写成标签），text 给群与 C2C 的纯文本（艾特写成 @昵称）。"""
+
+    md: str
+    text: str
+
+
+@dataclass
+class _ImagePiece:
+    image: Image
+    # 尝试内联时解析出的本地路径，回退原生图片时复用
+    path: str | None = None
+
+
+_Piece = _Text | _ImagePiece | Record | Video | File
+
+
+@dataclass
+class _NativeMedia:
+    """一个原生媒体：kind 为 image、voice、video、file；image 的 source 是 base64，其余是路径或 URL。"""
+
+    kind: str
+    source: str
+    # 频道 file_image 用的本地图片路径，网络图片没有
+    path: str | None = None
+    name: str | None = None
+
+
+@dataclass
+class _Outgoing:
+    """一条形式已定的消息。
+
+    群与 C2C 上带 media 的是原生媒体消息，正文只能是纯文本；频道的图片以 file_image 附在正文上。
+    keyboard 只出现在 markdown 消息上。
+    """
+
+    markdown: bool
+    md: str = ""
+    text: str = ""
+    keyboard: dict | None = None
+    media: _NativeMedia | None = None
+    reference_id: str | None = None
+
+
 class _UserInfoRoute(Route):
     # Scope the current production API domain to the new user lookup.
     DOMAIN = "api.bot.qq.com"
@@ -400,8 +448,7 @@ class QQOfficialMessageEvent(AstrMessageEvent):
         return group
 
     async def send(self, message: MessageChain) -> None:
-        self.send_buffer = message
-        ret = await self._post_send()
+        ret = await self._post_send(message=message)
         sent_id = self._extract_response_message_id(ret)
         if sent_id is not None:
             self.last_sent_message_id = sent_id
@@ -543,8 +590,8 @@ class QQOfficialMessageEvent(AstrMessageEvent):
             for c in self.send_buffer.chain
         )
         if not has_content:
-            # 只有空 Plain 的 buffer 也算空：_post_send_one 会拒掉空文本，
-            # 收尾帧照样缺席（#10069 review）
+            # 只有空 Plain 的 buffer 也算空：发送规划会丢掉空文本，
+            # 收尾帧照样缺席
             if stream_payload.get("id") is None:
                 # 从未发出任何分片，无流可收
                 return None
@@ -671,79 +718,322 @@ class QQOfficialMessageEvent(AstrMessageEvent):
         return reply_id
 
     @staticmethod
-    def _has_keyboard(message: MessageChain) -> bool:
-        return any(
-            isinstance(seg, (QQCKeyboard, QQCButton))
-            or (isinstance(seg, ActionRow) and seg.buttons)
-            for seg in message.chain
-        )
+    async def _parse_chain(
+        message: MessageChain, c2c: bool = False
+    ) -> tuple[list[_Piece], dict | None, str | None]:
+        """把消息链按顺序拆成正文与媒体片段，另取出 keyboard 与引用的消息 id。
 
-    @classmethod
-    def _should_inline_images(cls, message: MessageChain) -> bool:
-        """带 keyboard 时强制 markdown，图片会被转成 markdown 内联语法，
-        因此不应被当作需要拆分的媒体。但若链中还有二进制媒体（语音/视频/文件），
-        这些仍需独立成条，此时退回常规拆分以保持「每条至多一个二进制媒体」不变式。"""
-        if not cls._has_keyboard(message):
-            return False
-        has_binary_media = any(
-            isinstance(seg, Record | Video | File) for seg in message.chain
-        )
-        return not has_binary_media
+        c2c 为 True 时省略 At：C2C 的 markdown 拒收艾特标签。
+        """
+        pieces: list[_Piece] = []
+        keyboard: dict | None = None
+        reference_id: str | None = None
+        pending_buttons: list[QQCButton] = []
+        action_rows: list[ActionRow] = []
+
+        def add_text(md: str, text: str) -> None:
+            if pieces and isinstance(pieces[-1], _Text):
+                pieces[-1].md += md
+                pieces[-1].text += text
+            else:
+                pieces.append(_Text(md, text))
+
+        for seg in message.chain:
+            if isinstance(seg, Plain):
+                add_text(seg.text, seg.text)
+            elif isinstance(seg, At):
+                mention_id = str(seg.qq) if seg.qq else ""
+                if mention_id and mention_id != "all" and not c2c:
+                    add_text(
+                        f'<qqbot-at-user id="{mention_id}" />',
+                        f"@{seg.name}" if seg.name else "",
+                    )
+            elif isinstance(seg, Reply):
+                reference_id = str(seg.id) if seg.id is not None else None
+            elif isinstance(seg, QQCKeyboard):
+                keyboard = seg.to_dict()
+            elif isinstance(seg, QQCButton):
+                pending_buttons.append(seg)
+            elif isinstance(seg, Image):
+                pieces.append(_ImagePiece(seg))
+            elif isinstance(seg, Record | Video | File):
+                pieces.append(seg)
+            elif isinstance(seg, ActionRow):
+                action_rows.append(seg)
+            else:
+                logger.debug(f"qq_official 忽略 {seg.type}")
+
+        # 裸 QQCButton 自动包一层 keyboard（仅当未显式传 QQCKeyboard 时）
+        if keyboard is None and pending_buttons:
+            keyboard = QQCKeyboard(rows=[pending_buttons]).to_dict()
+        # 通用 ActionRow 只在没有原生键盘时生效，没有正文也没有图片时拿它的说明文字当正文
+        if keyboard is None and action_rows:
+            keyboard = await asyncio.to_thread(
+                QQOfficialMessageEvent._parse_keyboard, message
+            )
+            if keyboard and not any(
+                isinstance(p, _ImagePiece) or (isinstance(p, _Text) and p.md)
+                for p in pieces
+            ):
+                fallback = next(
+                    (row.fallback_text for row in action_rows if row.fallback_text), ""
+                ) or " / ".join(b.label for row in action_rows for b in row.buttons)
+                add_text(fallback, fallback)
+        return pieces, keyboard, reference_id
 
     @staticmethod
-    def _split_message_chain_by_media(
-        message: MessageChain, inline_images: bool = False
-    ) -> list[MessageChain]:
-        chunks: list[MessageChain] = []
-        current_chain = []
-        current_has_media = False
+    async def _native_media(piece: _Piece) -> _NativeMedia | None:
+        """把媒体片段解析成可上传的原生媒体；解析不出来时返回 None，这个媒体不发。"""
+        if isinstance(piece, _ImagePiece):
+            ref = piece.path or piece.image.file
+            if not ref:
+                raise ValueError("Unsupported image file format")
+            image_is_local = is_file_uri(ref)
+            if not image_is_local:
+                try:
+                    image_is_local = os.path.exists(ref)
+                except OSError:
+                    image_is_local = False
+            resolver = MediaResolver(ref, media_type="image")
+            if not image_is_local:
+                return _NativeMedia("image", await resolver.to_base64())
+            async with resolver.as_path() as resolved:
+                return _NativeMedia(
+                    "image",
+                    await asyncio.to_thread(resolved.to_base64),
+                    path=str(resolved.path.resolve()),
+                )
+        if isinstance(piece, Record):
+            record_ref = piece.url or piece.file
+            if not record_ref:
+                return None
+            try:
+                path = await MediaResolver(
+                    record_ref, media_type="audio", default_suffix=".wav"
+                ).to_path(target_format="tencent_silk")
+            except Exception as e:
+                logger.error(f"处理语音时出错: {e}")
+                return None
+            return _NativeMedia("voice", path)
+        if isinstance(piece, Video):
+            source = file_uri_to_path(piece.file) if piece.file else None
+            return _NativeMedia("video", source) if source else None
+        if isinstance(piece, File):
+            source = piece.file_ or piece.url
+            if source:
+                source = file_uri_to_path(source)
+            return _NativeMedia("file", source, name=piece.name) if source else None
+        return None
 
-        for component in message.chain:
-            is_media = isinstance(component, Image | Record | Video | File)
-            # 图片将被内联进 markdown（与 keyboard 共存），不触发拆分
-            if inline_images and isinstance(component, Image):
-                is_media = False
-            if is_media and current_has_media:
-                chunks.append(message.derive(current_chain))
-                current_chain = []
-                current_has_media = False
+    @staticmethod
+    async def _inline_images(
+        pieces: list[_Piece],
+        image_host_chain: list[str] | None,
+        local_image_hosts: dict[str, LocalBackend],
+    ) -> list[_Piece]:
+        """把图片全部换成 markdown 片段；有一张转不了就原样返回，图片都按原生发送。
 
-            current_chain.append(component)
-            current_has_media = current_has_media or is_media
+        原生图片一条只能带一张，部分内联会让正文跟着回退。
+        """
+        inlined: list[_Piece] = []
+        for piece in pieces:
+            if isinstance(piece, _ImagePiece):
+                piece.path = await piece.image.convert_to_file_path()
+                fragment = await image_to_markdown_fragment(
+                    piece.path, image_host_chain, local_image_hosts
+                )
+                if fragment is None:
+                    logger.warning("[QQOfficial] 图片转 markdown 失败，改发原生图片。")
+                    return pieces
+                inlined.append(_Text(fragment, fragment))
+            else:
+                inlined.append(piece)
+        return inlined
 
-        if current_chain or not message.chain:
-            chunks.append(message.derive(current_chain))
+    @classmethod
+    async def _plan_messages(
+        cls,
+        message: MessageChain,
+        *,
+        target: dict[str, str],
+        image_host_chain: list[str] | None,
+        local_image_hosts: dict[str, LocalBackend],
+    ) -> list[_Outgoing]:
+        """把消息链定成一组形式确定的消息，被动回复与主动推送共用。
 
-        return chunks
-
-    async def _post_send(self, stream: dict | None = None):
-        if not self.send_buffer:
-            return None
-
-        message_chains = self._split_message_chain_by_media(
-            self.send_buffer,
-            inline_images=self._should_inline_images(self.send_buffer),
+        target 非空即群与 C2C（v2），那里的原生媒体消息只能带一个媒体和纯文本正文，不能带 keyboard。
+        要 markdown 的消息（带 keyboard，或群与 C2C 显式 use_markdown(True)）先把图片全部内联，
+        剩下的原生媒体留在原位各自成条，前后正文分段成 markdown，keyboard 挂在最后一段上。
+        其余消息按媒体拆分，每条至多一个媒体，正文随它发出。
+        """
+        v2 = bool(target)
+        pieces, keyboard, reference_id = await cls._parse_chain(
+            message, c2c="openid" in target
         )
-        stream_for_chain = stream if len(message_chains) == 1 else None
+        use_md = message.use_markdown_
+        if keyboard is not None and use_md is False:
+            logger.warning("[QQOfficial] 检测到按钮组件，自动启用 markdown 模式")
 
-        ret = None
-        for message_chain in message_chains:
-            ret = await self._post_send_one(message_chain, stream_for_chain)
+        def joined(parts: list[_Piece]) -> tuple[str, str]:
+            texts = [p for p in parts if isinstance(p, _Text)]
+            # 频道的纯文本照样渲染艾特标签，用 markdown 那一版
+            return "".join(p.md for p in texts), "".join(
+                p.text if v2 else p.md for p in texts
+            )
 
-        self.send_buffer = None
+        async def native(piece: _Piece) -> _NativeMedia | None:
+            # 频道只能以 file_image 附带本地图片，其余媒体不必解析
+            if not v2 and not isinstance(piece, _ImagePiece):
+                return None
+            media = await cls._native_media(piece)
+            return media if v2 or (media and media.path) else None
 
-        return ret
+        planned: list[_Outgoing] = []
+        if keyboard is not None or (use_md is True and v2):
+            pieces = await cls._inline_images(
+                pieces, image_host_chain, local_image_hosts
+            )
+            run: list[_Piece] = []
 
-    async def _post_send_one(
-        self,
-        message_to_send: MessageChain,
-        stream: dict | None = None,
+            def flush() -> None:
+                md, text = joined(run)
+                planned.append(_Outgoing(markdown=True, md=md, text=text))
+                run.clear()
+
+            for piece in pieces:
+                if isinstance(piece, _Text):
+                    run.append(piece)
+                elif media := await native(piece):
+                    flush()
+                    planned.append(_Outgoing(markdown=False, media=media))
+            flush()
+            if keyboard is not None:
+                last = next((o for o in reversed(planned) if o.markdown and o.md), None)
+                if last is None:
+                    last = planned[-1]
+                    last.md = last.text = cls.EMPTY_MARKDOWN_PLACEHOLDER
+                last.keyboard = keyboard
+        else:
+            chunks: list[list[_Piece]] = [[]]
+            for piece in pieces:
+                if not isinstance(piece, _Text) and any(
+                    not isinstance(p, _Text) for p in chunks[-1]
+                ):
+                    chunks.append([])
+                chunks[-1].append(piece)
+            for chunk in chunks:
+                item = next((p for p in chunk if not isinstance(p, _Text)), None)
+                media = await native(item) if item is not None else None
+                md, text = joined(chunk)
+                planned.append(
+                    _Outgoing(
+                        markdown=use_md is not False and not (v2 and media is not None),
+                        md=md,
+                        text=text,
+                        media=media,
+                    )
+                )
+
+        kept: list[_Outgoing] = []
+        for out in planned:
+            if out.media is None and out.keyboard is None:
+                if out.markdown and not out.md:
+                    continue
+                if not out.markdown and not out.text:
+                    if out.md:
+                        logger.warning(
+                            "[QQOfficial] 纯文本无法艾特，只含无昵称艾特的消息未发送。"
+                        )
+                    continue
+            kept.append(out)
+        if reference_id:
+            carrier = next((o for o in kept if cls._accepts_reference(o)), None)
+            if carrier is None:
+                logger.debug(
+                    "[QQOfficial] 消息为 markdown 或含语音/视频/文件/按钮，忽略引用回复。"
+                )
+            else:
+                carrier.reference_id = reference_id
+        return kept
+
+    async def _build_payload(self, out: _Outgoing, *, target: dict[str, str]) -> dict:
+        """组装一条消息的接口字段；target 为空表示频道。msg_id、event_id 由调用方补。
+
+        主动推送借用时 self 只需有 bot 属性。
+        """
+        payload: dict | None = None
+        if out.media is not None and target:
+            if out.media.kind == "image":
+                media = await self.upload_group_and_c2c_image(
+                    out.media.source, self.IMAGE_FILE_TYPE, **target
+                )
+            else:
+                file_type = {
+                    "voice": self.VOICE_FILE_TYPE,
+                    "video": self.VIDEO_FILE_TYPE,
+                    "file": self.FILE_FILE_TYPE,
+                }[out.media.kind]
+                media = await self.upload_group_and_c2c_media(
+                    out.media.source, file_type, False, out.media.name, **target
+                )
+            if media:
+                payload = {"msg_type": 7, "media": media, "content": out.text or None}
+        if payload is None:
+            if out.markdown:
+                payload = {"msg_type": 2, "markdown": MarkdownPayload(content=out.md)}
+                if out.keyboard is not None:
+                    payload["keyboard"] = out.keyboard
+            else:
+                payload = {"msg_type": 0, "content": out.text}
+        if target:
+            payload["msg_seq"] = random.randint(1, 10000)
+        else:
+            # 频道接口不接受 v2 的 msg_type 与 msg_seq
+            del payload["msg_type"]
+            if out.media is not None and out.media.path:
+                payload["file_image"] = out.media.path
+        if out.reference_id:
+            payload["message_reference"] = Reference(
+                message_id=out.reference_id, ignore_get_message_error=True
+            )
+        return payload
+
+    @staticmethod
+    def _accepts_reference(out: _Outgoing) -> bool:
+        """QQ 只允许纯文本与图片消息带引用，markdown、keyboard、语音、视频、文件都不行。"""
+        if out.markdown or out.keyboard is not None:
+            return False
+        return out.media is None or out.media.kind == "image"
+
+    def _v2_target(self) -> dict[str, str]:
+        """当前会话的 v2 发送对象：群为 group_openid，C2C 为 openid，频道与频道私信为空。"""
+        source = self.message_obj.raw_message
+        match source:
+            case botpy.message.GroupMessage() if source.group_openid:
+                return {"group_openid": source.group_openid}
+            case botpy.message.C2CMessage() if source.author.user_openid:
+                return {"openid": source.author.user_openid}
+            case botpy.interaction.Interaction() if (
+                source.chat_type == 1 and source.group_openid
+            ):
+                return {"group_openid": source.group_openid}
+            case botpy.interaction.Interaction() if (
+                source.chat_type == 2 and source.user_openid
+            ):
+                return {"openid": source.user_openid}
+        return {}
+
+    async def _post_send(
+        self, stream: dict | None = None, *, message: MessageChain | None = None
     ):
-        if not message_to_send:
+        """发送一条消息链；不传 message 时发流式累积的 send_buffer 并清空它。"""
+        chain = message
+        if chain is None:
+            chain, self.send_buffer = self.send_buffer, None
+        if not chain:
             return None
 
         source = self.message_obj.raw_message
-
         if not isinstance(
             source,
             botpy.message.Message
@@ -755,470 +1045,87 @@ class QQOfficialMessageEvent(AstrMessageEvent):
             logger.warning(f"[QQOfficial] 不支持的消息源类型: {type(source)}")
             return None
 
-        # 先预扫消息链判断是否存在 keyboard / 裸按钮：有的话强制 markdown，
-        # 并让 _parse_to_qqofficial 把图片转成 markdown 语法以便共存。
-        use_md = getattr(self.send_buffer, "use_markdown_", None)
-        has_keyboard_component = self._has_keyboard(message_to_send)
-        if has_keyboard_component and use_md is False:
-            logger.warning("[QQOfficial] 检测到按钮组件，自动启用 markdown 模式")
-            use_md = True
-        convert_img = has_keyboard_component and use_md is not False
-
-        # 图床优先链里的 qqofficial 挂在当前会话的群或用户下
-        group_openid = user_openid = None
-        match source:
-            case botpy.message.GroupMessage():
-                group_openid = source.group_openid
-            case botpy.message.C2CMessage():
-                user_openid = source.author.user_openid
-            case botpy.interaction.Interaction() if source.chat_type == 1:
-                group_openid = source.group_openid
-            case botpy.interaction.Interaction() if source.chat_type == 2:
-                user_openid = source.user_openid
-
-        (
-            plain_text,
-            image_base64,
-            image_path,
-            record_file_path,
-            video_file_source,
-            file_source,
-            file_name,
-            keyboard_payload,
-            reference_message_id,
-            text_content,
-        ) = await QQOfficialMessageEvent._parse_to_qqofficial(
-            message_to_send,
-            convert_image_to_markdown=convert_img,
+        target = self._v2_target()
+        plan = await self._plan_messages(
+            chain,
+            target=target,
             image_host_chain=self._image_host_chain,
+            # 图床优先链里的 qqofficial 挂在当前会话的群或用户下
             local_image_hosts=image_host_backends(
                 self.bot,
                 self.platform_meta.id,
-                group_openid=group_openid,
-                user_openid=user_openid,
+                group_openid=target.get("group_openid"),
+                user_openid=target.get("openid"),
             ),
-            c2c=user_openid is not None,
         )
-
-        is_interaction = isinstance(source, botpy.interaction.Interaction)
-        is_guild = isinstance(
-            source, botpy.message.Message | botpy.message.DirectMessage
-        ) or (is_interaction and source.chat_type == 0)
-        content_text = plain_text if is_guild else text_content
-
-        # C2C 流式仅用于文本分片，富媒体时降级为普通发送，避免平台侧流式校验报错。
-        if stream and (
-            image_base64 or record_file_path or video_file_source or file_source
-        ):
-            logger.debug("[QQOfficial] 检测到富媒体，降级为非流式发送。")
+        # C2C 流式只用于单条文本，富媒体时降级为普通发送，避免平台侧流式校验报错
+        if stream and (len(plan) != 1 or plan[0].media is not None):
+            logger.debug("[QQOfficial] 消息含富媒体或需拆分，降级为非流式发送。")
             stream = None
 
-        if (
-            not (content_text if use_md is False else plain_text)
-            and not image_base64
-            and not image_path
-            and not record_file_path
-            and not video_file_source
-            and not file_source
-            and not keyboard_payload
-        ):
-            if plain_text:
-                logger.warning(
-                    "[QQOfficial] 纯文本无法艾特，只含无昵称艾特的消息未发送。"
-                )
-            return None
-
-        # QQ C2C 流式 API 说明：
-        # - 开始/中间分片（state=1）：增量追加内容，不需要 \n（加了会导致强制换行）
-        # - 最终分片（state=10）：结束流，content 必须以 \n 结尾（QQ API 要求）
-        if stream and stream.get("state") == 10:
-            if plain_text and not plain_text.endswith("\n"):
-                plain_text += "\n"
-            if content_text and not content_text.endswith("\n"):
-                content_text += "\n"
-
-        # keyboard 要求 markdown content 非空，补零宽占位
-        if keyboard_payload and not plain_text:
-            plain_text = content_text = self.EMPTY_MARKDOWN_PLACEHOLDER
-
-        if use_md is False:
-            payload: dict = {
-                "content": content_text,
-                "msg_type": 0,
-            }
-        else:
-            payload = {
-                "markdown": MarkdownPayload(content=plain_text) if plain_text else None,
-                "msg_type": 2,
-            }
-            if keyboard_payload is not None:
-                payload["keyboard"] = keyboard_payload
-
-        # 按钮回调用 event_id 换取被动回复配额；其余用 msg_id。
-        # message_id 在 _parse_interaction_to_abm 里已经被设为 interaction.event_id，
-        # 这里两条分支只是字段名不同。
-        if is_interaction:
-            payload["event_id"] = self.message_obj.message_id
-        else:
-            payload["msg_id"] = self.message_obj.message_id
-
-        if not isinstance(
-            source,
-            botpy.message.Message | botpy.message.DirectMessage,
-        ):
-            payload["msg_seq"] = random.randint(1, 10000)
-
-        # 引用回复：QQ 仅允许纯文本(msg_type=0) 与图片富媒体(msg_type=7) 携带
-        # message_reference；markdown(msg_type=2) 不允许，语音/视频/文件/keyboard 也不允许。
-        if reference_message_id:
-            # 群/C2C 带图片会被改写为 msg_type=7（markdown 被 pop），此时可引用；
-            # 其余 use_md 非 False 的情况最终发送 markdown，不能引用。
-            image_becomes_media = bool(image_base64) and isinstance(
-                source, (botpy.message.GroupMessage, botpy.message.C2CMessage)
-            )
-            will_be_markdown = use_md is not False and not image_becomes_media
-            has_ref_blocking = bool(
-                record_file_path
-                or video_file_source
-                or file_source
-                or keyboard_payload
-                or will_be_markdown
-            )
-            if has_ref_blocking:
-                logger.debug(
-                    "[QQOfficial] 消息为 markdown 或含语音/视频/文件/按钮，忽略引用回复。"
-                )
-            else:
-                ref_id = self._resolve_reference_id(source, reference_message_id)
-                if ref_id:
-                    payload["message_reference"] = Reference(
-                        message_id=ref_id,
-                        ignore_get_message_error=True,
-                    )
-                else:
-                    logger.debug("[QQOfficial] 无法解析引用 REFIDX，跳过引用回复。")
-
         ret = None
-        # 若 keyboard 和非 markdown-内联媒体同时存在，媒体路径会把 msg_type 改成 7
-        # 并 pop markdown/keyboard。这里预先探测，稍后补发一条带 keyboard 的 markdown 消息。
-        media_overrides_keyboard = keyboard_payload is not None and (
-            image_base64 or record_file_path or video_file_source or file_source
-        )
-        if media_overrides_keyboard:
-            payload.pop("keyboard", None)
-
-        match source:
-            case botpy.message.GroupMessage():
-                if not source.group_openid:
-                    logger.error("[QQOfficial] Group reply has no group_openid.")
-                    return None
-
-                if image_base64:
-                    media = await self.upload_group_and_c2c_image(
-                        image_base64,
-                        self.IMAGE_FILE_TYPE,
-                        group_openid=source.group_openid,
-                    )
-                    payload["media"] = media
-                    payload["msg_type"] = 7
-                    payload.pop("markdown", None)
-                    payload["content"] = content_text or None
-                if record_file_path:  # group record msg
-                    media = await self.upload_group_and_c2c_media(
-                        record_file_path,
-                        self.VOICE_FILE_TYPE,
-                        group_openid=source.group_openid,
-                    )
-                    if media:
-                        payload["media"] = media
-                        payload["msg_type"] = 7
-                        payload.pop("markdown", None)
-                        payload["content"] = content_text or None
-                if video_file_source:
-                    media = await self.upload_group_and_c2c_media(
-                        video_file_source,
-                        self.VIDEO_FILE_TYPE,
-                        group_openid=source.group_openid,
-                    )
-                    if media:
-                        payload["media"] = media
-                        payload["msg_type"] = 7
-                        payload.pop("markdown", None)
-                        payload["content"] = content_text or None
-                if file_source:
-                    media = await self.upload_group_and_c2c_media(
-                        file_source,
-                        self.FILE_FILE_TYPE,
-                        file_name=file_name,
-                        group_openid=source.group_openid,
-                    )
-                    if media:
-                        payload["media"] = media
-                        payload["msg_type"] = 7
-                        payload.pop("markdown", None)
-                        payload["content"] = content_text or None
-                ret = await self._send_with_markdown_fallback(
-                    send_func=lambda retry_payload: self.bot.api.post_group_message(
-                        group_openid=source.group_openid,  # type: ignore
-                        **retry_payload,
-                    ),
-                    payload=payload,
-                    plain_text=content_text,
-                    stream=stream,
-                )
-
-            case botpy.message.C2CMessage():
-                openid = source.author.user_openid
-                if not openid:
-                    logger.error("[QQOfficial] C2C reply has no user_openid.")
-                    return None
-
-                if image_base64:
-                    media = await self.upload_group_and_c2c_image(
-                        image_base64,
-                        self.IMAGE_FILE_TYPE,
-                        openid=openid,
-                    )
-                    payload["media"] = media
-                    payload["msg_type"] = 7
-                    payload.pop("markdown", None)
-                    payload["content"] = content_text or None
-                if record_file_path:  # c2c record
-                    media = await self.upload_group_and_c2c_media(
-                        record_file_path,
-                        self.VOICE_FILE_TYPE,
-                        openid=openid,
-                    )
-                    if media:
-                        payload["media"] = media
-                        payload["msg_type"] = 7
-                        payload.pop("markdown", None)
-                        payload["content"] = content_text or None
-                if video_file_source:
-                    media = await self.upload_group_and_c2c_media(
-                        video_file_source,
-                        self.VIDEO_FILE_TYPE,
-                        openid=openid,
-                    )
-                    if media:
-                        payload["media"] = media
-                        payload["msg_type"] = 7
-                        payload.pop("markdown", None)
-                        payload["content"] = content_text or None
-                if file_source:
-                    media = await self.upload_group_and_c2c_media(
-                        file_source,
-                        self.FILE_FILE_TYPE,
-                        file_name=file_name,
-                        openid=openid,
-                    )
-                    if media:
-                        payload["media"] = media
-                        payload["msg_type"] = 7
-                        payload.pop("markdown", None)
-                        payload["content"] = content_text or None
-                if stream:
-                    ret = await self._send_with_markdown_fallback(
-                        send_func=lambda retry_payload: self.post_c2c_message(
-                            openid=openid,
-                            **retry_payload,
-                            stream=stream,
-                        ),
-                        payload=payload,
-                        plain_text=content_text,
-                        stream=stream,
-                    )
-                else:
-                    ret = await self._send_with_markdown_fallback(
-                        send_func=lambda retry_payload: self.post_c2c_message(
-                            openid=openid,
-                            **retry_payload,
-                        ),
-                        payload=payload,
-                        plain_text=content_text,
-                        stream=stream,
-                    )
-                logger.debug(f"Message sent to C2C: {ret}")
-
-            case botpy.message.Message():
-                if not source.channel_id:
-                    logger.error("[QQOfficial] Channel reply has no channel_id.")
-                    return None
-                if image_path:
-                    payload["file_image"] = image_path
-                # Guild text-channel send API (/channels/{channel_id}/messages) does not use v2 msg_type.
-                payload.pop("msg_type", None)
-                ret = await self._send_with_markdown_fallback(
-                    send_func=lambda retry_payload: self.bot.api.post_message(
-                        channel_id=source.channel_id,
-                        **retry_payload,
-                    ),
-                    payload=payload,
-                    plain_text=content_text,
-                    stream=stream,
-                )
-
-            case botpy.message.DirectMessage():
-                if image_path:
-                    payload["file_image"] = image_path
-                # Guild DM send API (/dms/{guild_id}/messages) does not use v2 msg_type.
-                payload.pop("msg_type", None)
-                ret = await self._send_with_markdown_fallback(
-                    send_func=lambda retry_payload: self.bot.api.post_dms(
-                        guild_id=source.guild_id,
-                        **retry_payload,
-                    ),
-                    payload=payload,
-                    plain_text=content_text,
-                    stream=stream,
-                )
-
-            case botpy.interaction.Interaction():
-                # 按钮点击回调的回复：按 chat_type 路由，0=频道 / 1=群 / 2=C2C
-                chat_type = source.chat_type
-                media_sources: dict[str, Any] = {
-                    "image_base64": image_base64,
-                    "record_file_path": record_file_path,
-                    "video_file_source": video_file_source,
-                    "file_source": file_source,
-                    "file_name": file_name,
-                }
-                if chat_type == 1 and source.group_openid:
-                    await self._attach_v2_media(
-                        payload,
-                        content_text,
-                        **media_sources,
-                        group_openid=source.group_openid,
-                    )
-                    ret = await self._send_with_markdown_fallback(
-                        send_func=lambda retry_payload: self.bot.api.post_group_message(
-                            group_openid=source.group_openid,  # type: ignore
-                            **retry_payload,
-                        ),
-                        payload=payload,
-                        plain_text=content_text,
-                        stream=stream,
-                    )
-                elif chat_type == 2 and source.user_openid:
-                    await self._attach_v2_media(
-                        payload,
-                        content_text,
-                        **media_sources,
-                        openid=source.user_openid,
-                    )
-                    ret = await self._send_with_markdown_fallback(
-                        send_func=lambda retry_payload: self.post_c2c_message(
-                            openid=source.user_openid,  # type: ignore
-                            **retry_payload,
-                        ),
-                        payload=payload,
-                        plain_text=content_text,
-                        stream=stream,
-                    )
-                elif chat_type == 0 and source.channel_id:
-                    # 频道：v1 接口不接受 msg_type / msg_seq / event_id
-                    guild_payload = payload.copy()
-                    guild_payload.pop("msg_type", None)
-                    guild_payload.pop("msg_seq", None)
-                    if image_path:
-                        guild_payload["file_image"] = image_path
-                    # 频道接口用 msg_id 或 event_id 都可，保留 event_id
-                    ret = await self._send_with_markdown_fallback(
-                        send_func=lambda retry_payload: self.bot.api.post_message(
-                            channel_id=source.channel_id,  # type: ignore
-                            **retry_payload,
-                        ),
-                        payload=guild_payload,
-                        plain_text=content_text,
-                        stream=stream,
-                    )
-                else:
-                    logger.warning(
-                        "[QQOfficial] interaction 无法路由: chat_type=%s",
-                        chat_type,
-                    )
-
-            case _:
-                pass
-
-        # 非图片媒体抢占了 msg_type=7，补发一条 markdown+keyboard
-        if media_overrides_keyboard and keyboard_payload:
-            await self._send_keyboard_followup(source, plain_text, keyboard_payload)
-
-        await super().send(message_to_send)
-
+        for out in plan:
+            ret = await self._deliver(source, out, target, stream)
+        if plan:
+            await super().send(chain)
         return ret
 
-    async def _attach_v2_media(
+    async def _deliver(
         self,
-        payload: dict,
-        plain_text: str,
-        *,
-        image_base64: str | None,
-        record_file_path: str | None,
-        video_file_source: str | None,
-        file_source: str | None,
-        file_name: str | None,
-        **target: str,
-    ) -> None:
-        """上传群 / C2C 富媒体并把 payload 改写成 msg_type=7，target 为 group_openid 或 openid。"""
-        media = None
-        if image_base64:
-            media = await self.upload_group_and_c2c_image(
-                image_base64, self.IMAGE_FILE_TYPE, **target
-            )
-        for source, file_type, name in (
-            (record_file_path, self.VOICE_FILE_TYPE, None),
-            (video_file_source, self.VIDEO_FILE_TYPE, None),
-            (file_source, self.FILE_FILE_TYPE, file_name),
-        ):
-            if source:
-                media = (
-                    await self.upload_group_and_c2c_media(
-                        source, file_type, False, name, **target
-                    )
-                    or media
-                )
-        if media:
-            payload["media"] = media
-            payload["msg_type"] = 7
-            payload.pop("markdown", None)
-            payload["content"] = plain_text or None
+        source: botpy.message.Message
+        | botpy.message.GroupMessage
+        | botpy.message.DirectMessage
+        | botpy.message.C2CMessage
+        | botpy.interaction.Interaction,
+        out: _Outgoing,
+        target: dict[str, str],
+        stream: dict | None,
+    ):
+        """被动回复一条形式已定的消息。"""
+        # C2C 流式最终分片（state=10）必须以换行结尾；开始与中间分片加了会强制换行
+        if stream and stream.get("state") == 10:
+            if out.md and not out.md.endswith("\n"):
+                out.md += "\n"
+            if out.text and not out.text.endswith("\n"):
+                out.text += "\n"
 
-    async def _send_keyboard_followup(
-        self,
-        source,
-        plain_text: str,
-        keyboard_payload: dict,
-    ) -> None:
-        """在媒体消息之后补发一条仅含 markdown+keyboard 的 msg_type=2 消息。"""
-        content = plain_text or self.EMPTY_MARKDOWN_PLACEHOLDER
-        followup: dict = {
-            "markdown": MarkdownPayload(content=content),
-            "msg_type": 2,
-            "msg_id": self.message_obj.message_id,
-            "keyboard": keyboard_payload,
-            "msg_seq": random.randint(1, 10000),
-        }
-        try:
-            if isinstance(source, botpy.message.GroupMessage):
-                if not source.group_openid:
-                    return
-                await self.bot.api.post_group_message(
-                    group_openid=source.group_openid,
-                    **followup,
-                )
-            elif isinstance(source, botpy.message.C2CMessage):
-                await self.post_c2c_message(
-                    openid=source.author.user_openid,
-                    **followup,
-                )
-            else:
-                logger.debug(
-                    "[QQOfficial] 消息源 %s 不支持 keyboard，忽略补发", type(source)
-                )
-        except Exception as e:
-            logger.warning(f"[QQOfficial] keyboard 补发失败: {e}")
+        api = self.bot.api
+        send_func: Callable[..., Awaitable[Any]]
+        if group_openid := target.get("group_openid"):
+            send_func = partial(api.post_group_message, group_openid=group_openid)
+        elif openid := target.get("openid"):
+            stream_arg = {"stream": stream} if stream else {}
+            send_func = partial(self.post_c2c_message, openid=openid, **stream_arg)
+        elif isinstance(source, botpy.message.DirectMessage):
+            send_func = partial(api.post_dms, guild_id=source.guild_id)
+        elif (
+            isinstance(source, botpy.message.Message | botpy.interaction.Interaction)
+            and source.channel_id
+        ):
+            send_func = partial(api.post_message, channel_id=str(source.channel_id))
+        else:
+            logger.error(
+                "[QQOfficial] 回复目标缺失，消息未发送: %s", type(source).__name__
+            )
+            return None
+
+        if out.reference_id:
+            out.reference_id = self._resolve_reference_id(source, out.reference_id)
+            if not out.reference_id:
+                logger.debug("[QQOfficial] 无法解析引用 REFIDX，跳过引用回复。")
+        payload = await self._build_payload(out, target=target)
+        # 按钮回调用 event_id 换取被动回复配额，message_id 已在 _parse_interaction_to_abm 里设为它
+        is_interaction = isinstance(source, botpy.interaction.Interaction)
+        payload["event_id" if is_interaction else "msg_id"] = (
+            self.message_obj.message_id
+        )
+
+        return await self._send_with_markdown_fallback(
+            send_func=lambda p: send_func(**p),
+            payload=payload,
+            plain_text=out.text,
+            stream=stream,
+        )
 
     def is_callback_event(self) -> bool:
         """当前事件是否来自 QQ 消息按钮点击回调。"""
@@ -1675,154 +1582,3 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                 )
             rows.append({"buttons": buttons})
         return {"content": {"rows": rows}}
-
-    @staticmethod
-    async def _parse_to_qqofficial(
-        message: MessageChain,
-        convert_image_to_markdown: bool = False,
-        image_host_chain: list[str] | None = None,
-        local_image_hosts: dict[str, LocalBackend] | None = None,
-        c2c: bool = False,
-    ):
-        """将 MessageChain 解析为发送 payload 所需要素。
-
-        Args:
-            message: 消息链
-            convert_image_to_markdown: 若为 True 且图片能注册到文件服务，则将图片
-                转成 markdown `![](url)` 语法追加到 plain_text，并跳过 base64 上传；
-                这样图片能和 keyboard/markdown 共存于同一条 msg_type=2 消息。
-            image_host_chain: 图床后端 id 有序优先链，透传给 image_to_markdown_fragment。
-            local_image_hosts: 适配器自带的图床后端，同样透传。
-            c2c: C2C 的 markdown 拒收艾特标签，为 True 时省略 At。
-
-        Returns:
-            (plain_text, image_base64, image_file_path, record_file_path,
-             video_file_source, file_source, file_name, keyboard_payload,
-             reference_message_id, text_content)
-            text_content 是群与 C2C 纯文本 content 用的版本：纯文本里艾特标签会原样
-            显示，At 改写成 @昵称，没有昵称就省略。
-        """
-        plain_text = ""
-        text_content = ""
-        image_base64 = None  # only one img supported for msg_type=7 path
-        image_file_path = None
-        record_file_path = None
-        video_file_source = None
-        file_source = None
-        file_name = None
-        keyboard_payload: dict | None = None
-        reference_message_id: str | None = None
-        pending_buttons: list[QQCButton] = []
-        for i in message.chain:
-            if isinstance(i, Plain):
-                plain_text += i.text
-                text_content += i.text
-            elif isinstance(i, At):
-                mention_id = str(i.qq) if i.qq else ""
-                if mention_id and mention_id != "all" and not c2c:
-                    plain_text += f'<qqbot-at-user id="{mention_id}" />'
-                    text_content += f"@{i.name}" if i.name else ""
-            elif isinstance(i, Reply):
-                # 引用回复：取被引用消息 ID，实际填充在 _post_send_one
-                reference_message_id = str(i.id) if i.id is not None else None
-            elif isinstance(i, QQCKeyboard):
-                keyboard_payload = i.to_dict()
-            elif isinstance(i, QQCButton):
-                pending_buttons.append(i)
-            elif isinstance(i, Image):
-                # markdown 模式下尽量把图片转成 markdown 语法，以便与 keyboard 共存
-                if convert_image_to_markdown:
-                    fragment = await image_to_markdown_fragment(
-                        i, image_host_chain, local_image_hosts
-                    )
-                    if fragment is not None:
-                        plain_text += fragment
-                        text_content += fragment
-                        continue
-                    # 失败时回退到 msg_type=7 路径
-                    logger.warning(
-                        "[QQOfficial] 图片转 markdown 失败，回退到 msg_type=7；"
-                        "若消息链包含 keyboard 则 keyboard 会被丢弃。"
-                    )
-                if image_base64:
-                    continue  # msg_type=7 路径只带第一张
-                if not i.file:
-                    raise ValueError("Unsupported image file format")
-                image_is_local = is_file_uri(i.file)
-                if not image_is_local:
-                    try:
-                        image_is_local = os.path.exists(i.file)
-                    except OSError:
-                        image_is_local = False
-                resolver = MediaResolver(i.file, media_type="image")
-                if image_is_local:
-                    async with resolver.as_path() as resolved:
-                        image_file_path = str(resolved.path.resolve())
-                        image_base64 = resolved.to_base64()
-                else:
-                    image_base64 = await resolver.to_base64()
-            elif isinstance(i, Record):
-                record_ref = i.url or i.file
-                if record_ref:
-                    try:
-                        record_file_path = await MediaResolver(
-                            record_ref,
-                            media_type="audio",
-                            default_suffix=".wav",
-                        ).to_path(
-                            target_format="tencent_silk",
-                        )
-                    except Exception as e:
-                        logger.error(f"处理语音时出错: {e}")
-                        record_file_path = None
-            elif isinstance(i, Video) and not video_file_source:
-                if is_file_uri(i.file):
-                    video_file_source = file_uri_to_path(i.file)
-                else:
-                    video_file_source = i.file
-            elif isinstance(i, File) and not file_source:
-                file_name = i.name
-                if i.file_:
-                    file_path = i.file_
-                    if is_file_uri(file_path):
-                        file_path = file_uri_to_path(file_path)
-                    file_source = file_path
-                elif i.url:
-                    file_source = i.url
-            elif isinstance(i, ActionRow):
-                continue
-            else:
-                logger.debug(f"qq_official 忽略 {i.type}")
-
-        # 裸 QQCButton 自动包一层 keyboard（仅当未显式传 QQCKeyboard 时）
-        if keyboard_payload is None and pending_buttons:
-            keyboard_payload = QQCKeyboard(rows=[pending_buttons]).to_dict()
-        # 通用 ActionRow 只在没有原生键盘时生效
-        if keyboard_payload is None and any(
-            isinstance(part, ActionRow) for part in message.chain
-        ):
-            keyboard_payload = await asyncio.to_thread(
-                QQOfficialMessageEvent._parse_keyboard, message
-            )
-            if keyboard_payload and not plain_text:
-                action_rows = [
-                    row for row in message.chain if isinstance(row, ActionRow)
-                ]
-                plain_text = text_content = next(
-                    (row.fallback_text for row in action_rows if row.fallback_text), ""
-                ) or " / ".join(
-                    button.label for row in action_rows for button in row.buttons
-                )
-
-        return (
-            plain_text,
-            image_base64,
-            image_file_path,
-            record_file_path,
-            video_file_source,
-            file_source,
-            file_name,
-            keyboard_payload,
-            reference_message_id,
-            text_content,
-        )

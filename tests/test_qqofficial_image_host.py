@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 from types import SimpleNamespace
+from typing import Any, TypeVar, cast
+from unittest.mock import AsyncMock
 
 import botpy.interaction
 import botpy.message
@@ -203,7 +206,7 @@ async def test_backend_upload_uses_bot_token_and_session_scope(
         return "https://cos.test/raw"
 
     monkeypatch.setattr(_image_host, "_upload", fake_upload)
-    bot = SimpleNamespace(api=SimpleNamespace(_http=_FakeBotHttp()))
+    bot = cast(Any, SimpleNamespace(api=SimpleNamespace(_http=_FakeBotHttp())))
     backends = _image_host.image_host_backends(bot, "bot-a", **target)
 
     assert await backends["qqofficial"].upload(str(png)) == "https://cos.test/raw"
@@ -217,7 +220,10 @@ class _Stop(Exception):
     pass
 
 
-def _bare(cls, **attrs):
+_T = TypeVar("_T")
+
+
+def _bare(cls: type[_T], **attrs: Any) -> _T:
     obj = cls.__new__(cls)
     for key, value in attrs.items():
         setattr(obj, key, value)
@@ -235,9 +241,7 @@ def _capture_targets(monkeypatch, module) -> dict:
         raise _Stop
 
     monkeypatch.setattr(module, "image_host_backends", fake_backends)
-    monkeypatch.setattr(
-        QQOfficialMessageEvent, "_parse_to_qqofficial", staticmethod(stop)
-    )
+    monkeypatch.setattr(QQOfficialMessageEvent, "_plan_messages", staticmethod(stop))
     return captured
 
 
@@ -278,14 +282,14 @@ async def test_reply_targets_current_session(monkeypatch, source, expected):
     event = _bare(
         QQOfficialMessageEvent,
         message_obj=SimpleNamespace(raw_message=source),
-        send_buffer=None,
+        send_buffer=MessageChain([Plain("hi")]),
         bot=object(),
         platform_meta=SimpleNamespace(id="bot-a"),
         _image_host_chain=None,
     )
 
     with pytest.raises(_Stop):
-        await event._post_send_one(MessageChain([Plain("hi")]))
+        await event._post_send()
     assert captured == {"platform_id": "bot-a", **expected}
 
 
@@ -314,8 +318,11 @@ async def test_proactive_send_targets_session(
     adapter = _bare(
         QQOfficialPlatformAdapter,
         config={},
-        client=object(),
+        client=SimpleNamespace(
+            api=SimpleNamespace(post_group_message=print, post_message=print)
+        ),
         _session_scene={"s1": scene} if scene else {},
+        _session_last_message_id={"s1": "m1"},
     )
 
     with pytest.raises(_Stop):
@@ -355,9 +362,31 @@ async def test_markdown_image_defaults_to_own_upload(
 
     monkeypatch.setattr(_markdown_media, "upload_image", fake_upload_image)
 
-    fragment = await _markdown_media.image_to_markdown_fragment(
-        Image.fromFileSystem(str(png)), chain, local
-    )
+    fragment = await _markdown_media.image_to_markdown_fragment(str(png), chain, local)
 
     assert captured["chain"] == expected_chain
     assert fragment == "\n![img #8px #8px](https://cos.test/raw)\n"
+
+
+@pytest.mark.asyncio
+async def test_inline_fallback_reuses_resolved_image(monkeypatch, png):
+    # 网络图片每解析一次就下载一次，一次性 URL 第二次会失败
+    resolve = AsyncMock(return_value=str(png))
+    monkeypatch.setattr(Image, "convert_to_file_path", resolve)
+    monkeypatch.setattr(
+        qqofficial_message_event,
+        "image_to_markdown_fragment",
+        AsyncMock(return_value=None),
+    )
+
+    plan = await QQOfficialMessageEvent._plan_messages(
+        MessageChain([Image.fromURL("https://img.test/once.png")], use_markdown_=True),
+        target={"group_openid": "g"},
+        image_host_chain=None,
+        local_image_hosts={},
+    )
+
+    assert resolve.await_count == 1
+    assert [out.media.source if out.media else None for out in plan] == [
+        base64.b64encode(png.read_bytes()).decode()
+    ]

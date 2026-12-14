@@ -19,6 +19,7 @@ from astrbot.api.message_components import (
     File,
     Image,
     Plain,
+    Reply,
 )
 from astrbot.api.platform import (
     AstrBotMessage,
@@ -29,6 +30,7 @@ from astrbot.api.platform import (
 from astrbot.core.platform.button_interaction import encode_button_callback
 from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import (
     QQOfficialMessageEvent,
+    _NativeMedia,
 )
 from astrbot.core.platform.sources.qqofficial.qqofficial_platform_adapter import (
     QQOfficialPlatformAdapter,
@@ -230,9 +232,7 @@ async def test_qq_group_send_includes_rendered_keyboard() -> None:
         ],
         use_markdown_=False,
     )
-    event.send_buffer = chain
-
-    await event._post_send_one(chain)
+    await event.send(chain)
 
     kwargs = _await_kwargs(event.bot.api.post_group_message)
     assert kwargs["keyboard"]["content"]["rows"][0]["buttons"][0]["id"] == "approve"
@@ -255,9 +255,8 @@ async def test_qq_interaction_reply_uses_gateway_event_id() -> None:
     )
     event.post_c2c_message = AsyncMock(return_value=SimpleNamespace())
     chain = MessageChain(chain=[Plain("Callback received")], use_markdown_=False)
-    event.send_buffer = chain
 
-    await event._post_send_one(chain)
+    await event.send(chain)
 
     kwargs = _await_kwargs(event.post_c2c_message)
     assert kwargs["event_id"] == "gateway-event-1"
@@ -277,6 +276,7 @@ async def test_qq_reply_uploads_media(
     use_markdown: bool,
     with_text: bool,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Compare ordinary and button replies through the real media parser.
 
@@ -287,7 +287,14 @@ async def test_qq_reply_uploads_media(
         use_markdown: Whether the reply starts with a Markdown payload.
         with_text: Whether the attachment is accompanied by text.
         tmp_path: Temporary directory for local attachment fixtures.
+        monkeypatch: Replaces the image host upload for inlined images.
     """
+    fragment = "\n![img #1px #1px](https://img.example/pixel.png)\n"
+    monkeypatch.setattr(
+        "astrbot.core.platform.sources.qqofficial.qqofficial_message_event."
+        "image_to_markdown_fragment",
+        AsyncMock(return_value=fragment),
+    )
     interaction = _make_interaction(scene=scene)
     abm = _parse(interaction)
     if source_type == "message":
@@ -349,22 +356,179 @@ async def test_qq_reply_uploads_media(
         if scene == "group"
         else event.post_c2c_message,
     )
-    send.assert_awaited_once()
-    payload = _await_kwargs(send)
-    assert payload["content"] == ("Media reply" if with_text else None)
-    assert payload["group_openid" if scene == "group" else "openid"] == (
-        "group-1" if scene == "group" else "user-1"
-    )
-    if source_type == "button":
-        assert payload["event_id"] == "gateway-event-1"
-        assert "msg_id" not in payload
+    payloads = [call.kwargs for call in send.await_args_list]
+    for payload in payloads:
+        assert payload["group_openid" if scene == "group" else "openid"] == (
+            "group-1" if scene == "group" else "user-1"
+        )
+        if source_type == "button":
+            assert payload["event_id"] == "gateway-event-1"
+            assert "msg_id" not in payload
+    if media_type == "image" and use_markdown:
+        # 原生图片会把整条改成 msg_type=7，显式 markdown 时图片内联进 markdown
+        upload.assert_not_awaited()
+        assert [(p["msg_type"], p["markdown"]["content"]) for p in payloads] == [
+            (2, ("Media reply" if with_text else "") + fragment)
+        ]
+        return
     upload.assert_awaited_once()
     assert _await_kwargs(upload)["group_openid" if scene == "group" else "openid"] == (
         "group-1" if scene == "group" else "user-1"
     )
-    assert payload["media"] == media
-    assert payload["msg_type"] == 7
-    assert "markdown" not in payload
+    media_payload = payloads[-1]
+    assert media_payload["media"] == media
+    assert media_payload["msg_type"] == 7
+    assert "markdown" not in media_payload
+    if use_markdown:
+        # 原生媒体只带媒体，前面的正文另起一条 markdown
+        assert media_payload["content"] is None
+        assert [p["markdown"]["content"] for p in payloads[:-1]] == (
+            ["Media reply"] if with_text else []
+        )
+    else:
+        assert media_payload["content"] == ("Media reply" if with_text else None)
+        assert len(payloads) == 1
+
+
+@pytest.mark.asyncio
+async def test_qq_partial_inline_failure_sends_every_image_natively(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "astrbot.core.platform.sources.qqofficial.qqofficial_message_event."
+        "image_to_markdown_fragment",
+        AsyncMock(
+            side_effect=["\n![img #1px #1px](https://img.example/a.png)\n", None]
+        ),
+    )
+    pixel = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aHosAAAAASUVORK5CYII="
+    )
+    images = []
+    for name in ("a.png", "b.png"):
+        (tmp_path / name).write_bytes(pixel)
+        images.append(Image.fromFileSystem(str(tmp_path / name)))
+    event = _make_group_event()
+    event.upload_group_and_c2c_image = AsyncMock(return_value={"file_info": "m"})
+
+    await event.send(MessageChain(chain=[Plain("Two"), *images], use_markdown_=True))
+
+    send = cast(AsyncMock, event.bot.api.post_group_message)
+    payloads = [call.kwargs for call in send.await_args_list]
+    assert [p["msg_type"] for p in payloads] == [2, 7, 7]
+    assert event.upload_group_and_c2c_image.await_count == 2
+    # 正文只出现一次，也不夹带已内联那张图的 markdown 源码
+    assert payloads[0]["markdown"]["content"] == "Two"
+    assert [p.get("content") for p in payloads[1:]] == [None, None]
+
+
+def _kb() -> ActionRow:
+    return ActionRow(
+        buttons=[Button(id="go", label="Go", action=Button.CallbackAction())]
+    )
+
+
+def _img() -> Image:
+    return Image.fromURL("https://img.example/p.png")
+
+
+def _file() -> File:
+    return File(name="a.txt", file="/tmp/a.txt")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("make_chain", "use_markdown", "inline_ok", "v2", "expected"),
+    [
+        (lambda: [Plain("a")], None, True, True, ["md:a"]),
+        (lambda: [Plain("a")], False, True, True, ["text:a"]),
+        # 不要 markdown：按媒体拆分，正文随媒体发出
+        (lambda: [Plain("a"), _img(), Plain("b")], None, True, True, ["image:ab"]),
+        (
+            lambda: [Plain("a"), _img(), Plain("b"), _img()],
+            None,
+            True,
+            True,
+            ["image:ab", "image:"],
+        ),
+        # 要 markdown：图片全部内联；否则原生媒体留在原位，正文按位置分段
+        (lambda: [Plain("a"), _img(), _img()], True, True, True, ["md:a[i][i]"]),
+        (
+            lambda: [Plain("a"), _img(), Plain("b"), _img()],
+            True,
+            False,
+            True,
+            ["md:a", "image:", "md:b", "image:"],
+        ),
+        (
+            lambda: [_file(), _img(), Plain("a"), _kb()],
+            None,
+            True,
+            True,
+            ["file:", "md:[i]a+kb"],
+        ),
+        # keyboard 挂在最后一段有正文的 markdown 上
+        (
+            lambda: [Plain("a"), _img(), _kb()],
+            None,
+            False,
+            True,
+            ["md:a+kb", "image:"],
+        ),
+        # 按钮强制 markdown；只有图片时不拿按钮文字当正文
+        (lambda: [_img(), _kb()], False, False, True, ["image:", "md:\u200b+kb"]),
+        # 引用挂在第一条能带引用的消息上
+        (
+            lambda: [_file(), _img(), Plain("a"), Reply(id="r")],
+            None,
+            True,
+            True,
+            ["file:", "image:a^"],
+        ),
+        # 频道发不了文件，只剩正文与按钮
+        (lambda: [Plain("a"), _file(), _kb()], None, True, False, ["md:a+kb"]),
+    ],
+)
+async def test_qq_plan_fixes_message_forms(
+    make_chain: Any,
+    use_markdown: bool | None,
+    inline_ok: bool,
+    v2: bool,
+    expected: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_native_media(piece: Any) -> _NativeMedia:
+        kind = "file" if isinstance(piece, File) else "image"
+        return _NativeMedia(kind, "src")
+
+    monkeypatch.setattr(
+        QQOfficialMessageEvent, "_native_media", staticmethod(fake_native_media)
+    )
+    monkeypatch.setattr(Image, "convert_to_file_path", AsyncMock(return_value="p"))
+    monkeypatch.setattr(
+        "astrbot.core.platform.sources.qqofficial.qqofficial_message_event."
+        "image_to_markdown_fragment",
+        AsyncMock(return_value="[i]" if inline_ok else None),
+    )
+
+    plan = await QQOfficialMessageEvent._plan_messages(
+        MessageChain(chain=make_chain(), use_markdown_=use_markdown),
+        target={"group_openid": "g"} if v2 else {},
+        image_host_chain=None,
+        local_image_hosts={},
+    )
+
+    described = []
+    for out in plan:
+        if out.media is not None:
+            assert out.keyboard is None
+            line = f"{out.media.kind}:{out.text}"
+        elif out.markdown:
+            line = f"md:{out.md}" + ("+kb" if out.keyboard else "")
+        else:
+            line = f"text:{out.text}"
+        described.append(line + ("^" if out.reference_id else ""))
+    assert described == expected
 
 
 @pytest.mark.asyncio

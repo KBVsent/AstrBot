@@ -3,11 +3,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import random
 import re
 import time
+from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, cast
 
 import botpy
@@ -422,7 +421,6 @@ class QQOfficialPlatformAdapter(Platform):
 
         self._session_last_message_id: dict[str, str] = {}
         self._session_scene: dict[str, str] = {}
-        self._allow_group_proactive_send = True
 
         self.test_mode = os.environ.get("TEST_MODE", "off") == "on"
 
@@ -440,6 +438,8 @@ class QQOfficialPlatformAdapter(Platform):
     ) -> None:
         """Send a message after resolving the QQ Official delivery session.
 
+        The webhook adapter borrows this method with its own instance as self.
+
         Args:
             session: Persisted session used to route the message.
             message_chain: Message content to send.
@@ -453,315 +453,70 @@ class QQOfficialPlatformAdapter(Platform):
                 session.message_type,
                 session.session_id.rsplit("_", 1)[-1],
             )
-
-        message_chains = QQOfficialMessageEvent._split_message_chain_by_media(
-            message_chain,
-            inline_images=QQOfficialMessageEvent._should_inline_images(message_chain),
-        )
-        if len(message_chains) > 1:
-            for split_message_chain in message_chains:
-                await self._send_by_session_common(session, split_message_chain)
-            return
-
-        use_md = getattr(message_chain, "use_markdown_", None)
-        has_keyboard = QQOfficialMessageEvent._has_keyboard(message_chain)
-        if has_keyboard and use_md is False:
-            use_md = True
-        convert_img = has_keyboard and use_md is not False
-
-        # 图床优先链里的 qqofficial 挂在会话的群或用户下；群会话的场景未知时按频道发送，同样没有目标
-        is_qq_group = (
-            session.message_type == MessageType.GROUP_MESSAGE
-            and self._session_scene.get(session.session_id) == "group"
-        )
-        is_c2c = session.message_type == MessageType.FRIEND_MESSAGE
-
-        (
-            plain_text,
-            image_base64,
-            image_path,
-            record_file_path,
-            video_file_source,
-            file_source,
-            file_name,
-            keyboard_payload,
-            reference_message_id,
-            text_content,
-        ) = await QQOfficialMessageEvent._parse_to_qqofficial(
-            message_chain,
-            convert_image_to_markdown=convert_img,
-            image_host_chain=self.config.get("image_host_chain") or None,
-            local_image_hosts=image_host_backends(
-                self.client,
-                session.platform_id,
-                group_openid=session.session_id if is_qq_group else None,
-                user_openid=session.session_id if is_c2c else None,
-            ),
-            c2c=is_c2c,
-        )
-        is_guild = session.message_type == MessageType.GROUP_MESSAGE and not is_qq_group
-        content_text = plain_text if is_guild else text_content
-        if (
-            not (content_text if use_md is False else plain_text)
-            and not image_path
-            and not image_base64
-            and not record_file_path
-            and not video_file_source
-            and not file_source
-            and not keyboard_payload
-        ):
-            if plain_text:
-                logger.warning(
-                    "[QQOfficial] 纯文本无法艾特，只含无昵称艾特的消息未发送。"
-                )
-            return
-
-        # 主动推送不需要 msg_id，见 https://github.com/AstrBotDevs/AstrBot/issues/7904
-        msg_id = self._session_last_message_id.get(session.session_id)
-        scene = self._session_scene.get(session.session_id)
-        allow_group_proactive_send = (
-            session.message_type == MessageType.GROUP_MESSAGE
-            and scene == "group"
-            and getattr(self, "_allow_group_proactive_send", False)
-        )
-        if (
-            not msg_id
-            and session.message_type != MessageType.FRIEND_MESSAGE
-            and not allow_group_proactive_send
-        ):
-            logger.warning(
-                "[QQOfficial] No cached msg_id for session: %s, skip send_by_session",
-                session.session_id,
-            )
-            return
-
-        if keyboard_payload and not plain_text:
-            plain_text = content_text = (
-                QQOfficialMessageEvent.EMPTY_MARKDOWN_PLACEHOLDER
-            )
-
-        has_media = bool(
-            image_base64 or record_file_path or video_file_source or file_source
-        )
-        # media 路径走 msg_type=7（纯媒体），其余走 content 或 markdown+keyboard
-        if has_media:
-            payload: dict[str, Any] = {"content": content_text}
-        elif use_md is False or not plain_text:
-            payload = {"content": content_text}
-        else:
-            from botpy.types.message import MarkdownPayload as _MD  # noqa: PLC0415
-
-            payload = {
-                "markdown": _MD(content=plain_text),
-                "msg_type": 2,
-            }
-            if keyboard_payload:
-                payload["keyboard"] = keyboard_payload
-        # 主动发送（无缓存 msg_id 的群消息）时不携带 msg_id
-        if msg_id and not allow_group_proactive_send:
-            payload["msg_id"] = msg_id
-        # 引用回复：主动推送无触发消息，调用方需自行提供正确的引用 ID
-        # （群/C2C 为 REFIDX，频道为 message_id）。文本 / 图片+文字可引用；
-        # markdown(msg_type=2) 及语音/视频/文件/keyboard 的 payload 不接受引用。
-        # 主动路径下 markdown 仅在无媒体时出现，因此按 payload 是否含 markdown 判断即可。
-        has_ref_blocking_media = bool(
-            record_file_path or video_file_source or file_source
-        )
-        is_markdown_payload = "markdown" in payload
-        if (
-            reference_message_id
-            and not has_ref_blocking_media
-            and not keyboard_payload
-            and not is_markdown_payload
-        ):
-            from botpy.types.message import Reference as _Ref  # noqa: PLC0415
-
-            payload["message_reference"] = _Ref(
-                message_id=reference_message_id,
-                ignore_get_message_error=True,
-            )
-        # 媒体 + keyboard 时，稍后需要补发一条 markdown+keyboard
-        need_keyboard_followup = has_media and keyboard_payload is not None
-        ret: Any = None
-        send_helper = SimpleNamespace(bot=self.client)
-
-        if session.message_type == MessageType.GROUP_MESSAGE:
-            if scene == "group":
-                payload["msg_seq"] = random.randint(1, 10000)
-                if image_base64:
-                    media = await QQOfficialMessageEvent.upload_group_and_c2c_image(
-                        send_helper,  # type: ignore
-                        image_base64,
-                        QQOfficialMessageEvent.IMAGE_FILE_TYPE,
-                        group_openid=session.session_id,
-                    )
-                    payload["media"] = media
-                    payload["msg_type"] = 7
-                    payload.pop("markdown", None)
-                    payload["content"] = content_text or None
-                if record_file_path:
-                    media = await QQOfficialMessageEvent.upload_group_and_c2c_media(
-                        send_helper,  # type: ignore
-                        record_file_path,
-                        QQOfficialMessageEvent.VOICE_FILE_TYPE,
-                        group_openid=session.session_id,
-                    )
-                    if media:
-                        payload["media"] = media
-                        payload["msg_type"] = 7
-                        payload.pop("markdown", None)
-                        payload["content"] = content_text or None
-                if video_file_source:
-                    media = await QQOfficialMessageEvent.upload_group_and_c2c_media(
-                        send_helper,  # type: ignore
-                        video_file_source,
-                        QQOfficialMessageEvent.VIDEO_FILE_TYPE,
-                        group_openid=session.session_id,
-                    )
-                    if media:
-                        payload["media"] = media
-                        payload["msg_type"] = 7
-                        payload.pop("markdown", None)
-                        payload["content"] = content_text or None
-                        payload.pop("msg_id", None)
-                if file_source:
-                    media = await QQOfficialMessageEvent.upload_group_and_c2c_media(
-                        send_helper,  # type: ignore
-                        file_source,
-                        QQOfficialMessageEvent.FILE_FILE_TYPE,
-                        file_name=file_name,
-                        group_openid=session.session_id,
-                    )
-                    if media:
-                        payload["media"] = media
-                        payload["msg_type"] = 7
-                        payload.pop("markdown", None)
-                        payload["content"] = content_text or None
-                        payload.pop("msg_id", None)
-                ret = await QQOfficialMessageEvent._send_with_markdown_fallback(
-                    send_func=lambda retry_payload: self.client.api.post_group_message(
-                        group_openid=session.session_id,
-                        **retry_payload,
-                    ),
-                    payload=payload,
-                    plain_text=content_text,
-                )
-            else:
-                if image_path:
-                    payload["file_image"] = image_path
-                # Guild text-channel send API does not use the QQ v2 msg_type field.
-                payload.pop("msg_type", None)
-                ret = await QQOfficialMessageEvent._send_with_markdown_fallback(
-                    send_func=lambda retry_payload: self.client.api.post_message(
-                        channel_id=session.session_id,
-                        **retry_payload,
-                    ),
-                    payload=payload,
-                    plain_text=content_text,
-                )
-
-        elif session.message_type == MessageType.FRIEND_MESSAGE:
-            # 参考 https://bot.q.qq.com/wiki/develop/pythonsdk/api/message/post_message.html
-            # msg_id 缺失时认为是主动推送，而似乎至少在私聊上主动推送是没有被限制的，这里直接移除 msg_id 可以避免越权或 msg_id 不可用的bug
-            payload.pop("msg_id", None)
-            payload["msg_seq"] = random.randint(1, 10000)
-            if image_base64:
-                media = await QQOfficialMessageEvent.upload_group_and_c2c_image(
-                    send_helper,  # type: ignore
-                    image_base64,
-                    QQOfficialMessageEvent.IMAGE_FILE_TYPE,
-                    openid=session.session_id,
-                )
-                payload["media"] = media
-                payload["msg_type"] = 7
-                payload.pop("markdown", None)
-                payload["content"] = content_text or None
-            if record_file_path:
-                media = await QQOfficialMessageEvent.upload_group_and_c2c_media(
-                    send_helper,  # type: ignore
-                    record_file_path,
-                    QQOfficialMessageEvent.VOICE_FILE_TYPE,
-                    openid=session.session_id,
-                )
-                if media:
-                    payload["media"] = media
-                    payload["msg_type"] = 7
-                    payload.pop("markdown", None)
-                    payload["content"] = content_text or None
-            if video_file_source:
-                media = await QQOfficialMessageEvent.upload_group_and_c2c_media(
-                    send_helper,  # type: ignore
-                    video_file_source,
-                    QQOfficialMessageEvent.VIDEO_FILE_TYPE,
-                    openid=session.session_id,
-                )
-                if media:
-                    payload["media"] = media
-                    payload["msg_type"] = 7
-                    payload.pop("markdown", None)
-                    payload["content"] = content_text or None
-            if file_source:
-                media = await QQOfficialMessageEvent.upload_group_and_c2c_media(
-                    send_helper,  # type: ignore
-                    file_source,
-                    QQOfficialMessageEvent.FILE_FILE_TYPE,
-                    file_name=file_name,
-                    openid=session.session_id,
-                )
-                if media:
-                    payload["media"] = media
-                    payload["msg_type"] = 7
-                    payload.pop("markdown", None)
-                    payload["content"] = content_text or None
-
-            ret = await QQOfficialMessageEvent._send_with_markdown_fallback(
-                send_func=lambda retry_payload: QQOfficialMessageEvent.post_c2c_message(
-                    send_helper,  # type: ignore
-                    openid=session.session_id,
-                    **retry_payload,
-                ),
-                payload=payload,
-                plain_text=content_text,
-            )
-        else:
+        elif session.message_type != MessageType.FRIEND_MESSAGE:
             logger.warning(
                 "[QQOfficial] Unsupported message type for send_by_session: %s",
                 session.message_type,
             )
             return
 
-        sent_message_id = self._extract_message_id(ret)
-        if sent_message_id:
-            self.remember_session_message_id(session.session_id, sent_message_id)
+        session_id = session.session_id
+        target: dict[str, str] = {}
+        if session.message_type == MessageType.FRIEND_MESSAGE:
+            target = {"openid": session_id}
+        # 群会话的场景未知时按频道发送
+        elif self._session_scene.get(session_id) == "group":
+            target = {"group_openid": session_id}
 
-        # 媒体抢占 msg_type=7 后补发 markdown+keyboard
-        if need_keyboard_followup and keyboard_payload:
-            from botpy.types.message import MarkdownPayload as _MD  # noqa: PLC0415
+        # 群与 C2C 主动推送不带 msg_id（见 AstrBotDevs/AstrBot#7904），频道没有 msg_id 发不出去
+        msg_id = self._session_last_message_id.get(session_id)
+        if not target and not msg_id:
+            logger.warning(
+                "[QQOfficial] No cached msg_id for session: %s, skip send_by_session",
+                session_id,
+            )
+            return
 
-            followup: dict[str, Any] = {
-                "markdown": _MD(content=plain_text),
-                "msg_type": 2,
-                "msg_id": msg_id,
-                "keyboard": keyboard_payload,
-                "msg_seq": random.randint(1, 10000),
-            }
-            try:
-                if session.message_type == MessageType.GROUP_MESSAGE:
-                    scene = self._session_scene.get(session.session_id)
-                    if scene == "group":
-                        await self.client.api.post_group_message(
-                            group_openid=session.session_id,
-                            **followup,
-                        )
-                elif session.message_type == MessageType.FRIEND_MESSAGE:
-                    followup.pop("msg_id", None)
-                    await QQOfficialMessageEvent.post_c2c_message(
-                        send_helper,  # type: ignore
-                        openid=session.session_id,
-                        **followup,
-                    )
-            except Exception as e:
-                logger.warning(f"[QQOfficial] keyboard 补发失败: {e}")
+        # 借用事件上的上传与发送方法，它们只用到 self.bot
+        sender = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+        sender.bot = self.client
+        if "openid" in target:
+            send_func = partial(sender.post_c2c_message, openid=session_id)
+        elif target:
+            send_func = partial(
+                self.client.api.post_group_message, group_openid=session_id
+            )
+        else:
+            send_func = partial(self.client.api.post_message, channel_id=session_id)
+
+        plan = await QQOfficialMessageEvent._plan_messages(
+            message_chain,
+            target=target,
+            image_host_chain=self.config.get("image_host_chain") or None,
+            local_image_hosts=image_host_backends(
+                self.client,
+                session.platform_id,
+                group_openid=target.get("group_openid"),
+                user_openid=target.get("openid"),
+            ),
+        )
+        if not plan:
+            return
+
+        for out in plan:
+            # 主动推送没有触发消息，引用 id 由调用方给出（群与 C2C 为 REFIDX，频道为 message_id）
+            payload = await sender._build_payload(out, target=target)
+            if not target:
+                payload["msg_id"] = msg_id
+
+            ret = await QQOfficialMessageEvent._send_with_markdown_fallback(
+                send_func=lambda p: send_func(**p),
+                payload=payload,
+                plain_text=out.text,
+            )
+            sent_message_id = self._extract_message_id(ret)
+            if sent_message_id:
+                self.remember_session_message_id(session_id, sent_message_id)
 
         await Platform.send_by_session(self, session, message_chain)
 

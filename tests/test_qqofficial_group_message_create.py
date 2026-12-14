@@ -25,6 +25,8 @@ from astrbot.core.platform.platform_metadata import PlatformMetadata
 from astrbot.core.platform.sources.qqofficial import qqofficial_message_event
 from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import (
     QQOfficialMessageEvent,
+    _NativeMedia,
+    _Text,
     resolve_group,
 )
 from astrbot.core.platform.sources.qqofficial.qqofficial_platform_adapter import (
@@ -244,24 +246,24 @@ def test_strip_bot_mention_markup_preserves_word_boundaries(
 
 
 @pytest.mark.asyncio
-async def test_parse_to_qqofficial_preserves_at_component_order():
-    parsed = await QQOfficialMessageEvent._parse_to_qqofficial(
+async def test_parse_chain_preserves_at_component_order():
+    pieces, _, _ = await QQOfficialMessageEvent._parse_chain(
         MessageChain(chain=[At(qq="member-1"), Plain(" hello"), At(qq="all")])
     )
 
-    assert parsed[0] == '<qqbot-at-user id="member-1" /> hello'
+    assert pieces == [_Text('<qqbot-at-user id="member-1" /> hello', " hello")]
 
 
 @pytest.mark.parametrize("qq", [None, ""])
 @pytest.mark.asyncio
-async def test_parse_to_qqofficial_ignores_empty_at_component(qq: str | None):
+async def test_parse_chain_ignores_empty_at_component(qq: str | None):
     mention = At(qq="placeholder")
     mention.qq = cast(Any, qq)
     chain = MessageChain(chain=[mention, Plain("hello")])
 
-    parsed = await QQOfficialMessageEvent._parse_to_qqofficial(chain)
+    pieces, _, _ = await QQOfficialMessageEvent._parse_chain(chain)
 
-    assert parsed[0] == "hello"
+    assert pieces == [_Text("hello", "hello")]
 
 
 @pytest.mark.asyncio
@@ -651,8 +653,7 @@ async def _send_plain_text_to_group(chain: list, path: str) -> AsyncMock:
         abm.session_id,
         cast(Any, SimpleNamespace(api=SimpleNamespace(post_group_message=post))),
     )
-    event.send_buffer = message
-    await event._post_send_one(message)
+    await event.send(message)
     return post
 
 
@@ -864,7 +865,7 @@ async def test_ws_group_send_by_session_use_markdown_false_sends_content():
     kwargs = api.post_group_message.await_args.kwargs
     assert kwargs["content"] == "plain content"
     assert "markdown" not in kwargs
-    assert "msg_type" not in kwargs
+    assert kwargs["msg_type"] == 0
 
 
 @pytest.mark.asyncio
@@ -887,25 +888,22 @@ async def test_ws_group_send_by_session_with_media_uses_msg_type_7(monkeypatch):
     adapter.client.api = api
     adapter._session_scene["group-1"] = "group"
 
-    async def fake_parse(message_chain, **kwargs):
-        return (
-            "caption",
-            "fake-base64",
-            *(None,) * 7,
-            "caption",
-        )
+    async def fake_native_media(piece):
+        return _NativeMedia("image", "fake-base64")
 
     async def fake_upload_image(self_, image_base64, file_type, **kwargs):
         return {"file_uuid": "u-1", "file_info": "i-1", "ttl": 0}
 
-    monkeypatch.setattr(QQOfficialMessageEvent, "_parse_to_qqofficial", fake_parse)
+    monkeypatch.setattr(
+        QQOfficialMessageEvent, "_native_media", staticmethod(fake_native_media)
+    )
     monkeypatch.setattr(
         QQOfficialMessageEvent, "upload_group_and_c2c_image", fake_upload_image
     )
 
     await adapter.send_by_session(
         MessageSession("qq_official", MessageType.GROUP_MESSAGE, "group-1"),
-        MessageChain(chain=[Plain("caption")]),
+        MessageChain(chain=[Plain("caption"), Image(file="https://example.com/1.png")]),
     )
 
     kwargs = api.post_group_message.await_args.kwargs
@@ -995,7 +993,7 @@ async def test_c2c_markdown_leaves_out_mentions(path):
             "user-1",
             cast(Any, SimpleNamespace(api=api)),
         )
-        await event._post_send_one(message)
+        await event.send(message)
 
     assert cast(Any, request.await_args).kwargs["json"]["markdown"] == {
         "content": "\nhello"
@@ -1035,10 +1033,15 @@ async def test_guild_channel_send_by_session_drops_msg_type():
     assert "msg_type" not in kwargs
 
 
-def test_split_message_chain_by_media_preserves_use_markdown():
-    # Splitting a mixed text/media chain must keep use_markdown_ on every chunk,
-    # otherwise _send_by_session_common would treat text chunks as Markdown even
-    # when markdown was explicitly disabled. Regression test for the sourcery review.
+@pytest.mark.asyncio
+async def test_plan_splits_media_without_turning_text_into_markdown(monkeypatch):
+    # A media split must not render text as Markdown when markdown is disabled.
+    async def fake_native_media(piece):
+        return _NativeMedia("image", "b64", path="p")
+
+    monkeypatch.setattr(
+        QQOfficialMessageEvent, "_native_media", staticmethod(fake_native_media)
+    )
     chain = MessageChain(
         chain=[
             Plain("text before"),
@@ -1047,11 +1050,13 @@ def test_split_message_chain_by_media_preserves_use_markdown():
         ],
         use_markdown_=False,
     )
-    chunks = QQOfficialMessageEvent._split_message_chain_by_media(chain)
-    assert len(chunks) == 2
-    assert isinstance(chunks[0].chain[0], Plain)
-    assert chunks[0].chain[0].text == "text before"
-    assert all(chunk.use_markdown_ is False for chunk in chunks)
+    plan = await QQOfficialMessageEvent._plan_messages(
+        chain, target={}, image_host_chain=None, local_image_hosts={}
+    )
+    assert [(out.md, out.markdown) for out in plan] == [
+        ("text before", False),
+        ("", False),
+    ]
 
 
 @pytest.mark.asyncio
