@@ -472,31 +472,34 @@ class QQOfficialMessageEvent(AstrMessageEvent):
             return False
 
         http = self.bot.api._http
+        target = self._v2_target()
         try:
+            if group_openid := target.get("group_openid"):
+                await http.request(
+                    Route(
+                        "DELETE",
+                        "/v2/groups/{group_openid}/messages/{message_id}",
+                        group_openid=group_openid,
+                        message_id=mid,
+                    )
+                )
+                return True
+            if user_openid := target.get("openid"):
+                await http.request(
+                    Route(
+                        "DELETE",
+                        "/v2/users/{user_openid}/messages/{message_id}",
+                        user_openid=user_openid,
+                        message_id=mid,
+                    )
+                )
+                return True
             match source:
-                case botpy.message.GroupMessage():
-                    if not source.group_openid:
-                        return False
-                    await http.request(
-                        Route(
-                            "DELETE",
-                            "/v2/groups/{group_openid}/messages/{message_id}",
-                            group_openid=source.group_openid,
-                            message_id=mid,
-                        )
-                    )
-                case botpy.message.C2CMessage():
-                    await http.request(
-                        Route(
-                            "DELETE",
-                            "/v2/users/{user_openid}/messages/{message_id}",
-                            user_openid=source.author.user_openid,
-                            message_id=mid,
-                        )
-                    )
-                case botpy.message.Message():
+                case botpy.message.Message() | botpy.interaction.Interaction() if (
+                    source.channel_id
+                ):
                     await self.bot.api.recall_message(
-                        channel_id=source.channel_id,
+                        channel_id=str(source.channel_id),
                         message_id=mid,
                         hidetip=hidetip,
                     )
@@ -517,7 +520,7 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                     return False
             return True
         except Exception as e:
-            logger.debug(f"[QQOfficial] 撤回失败 message_id={mid}: {e}")
+            logger.info(f"[QQOfficial] 撤回失败 message_id={mid}: {e}")
             return False
 
     def _current_group_openid(self) -> str:
